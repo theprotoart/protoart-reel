@@ -30,6 +30,18 @@ const marker = () => path.join(dirs().venv, '.reel-installed');
 const ramGb = () => Math.round(os.totalmem() / 1024 ** 3);
 
 /** A Python 3.10+ for Apple silicon already on this Mac to make the environment from (best versions first). */
+/**
+ * (1.19) The locked package versions for an add-on (app/ai/locks/<name>.txt, made by tools/Lock AI packages.command
+ * from a working install), as pip's constraints: every Mac gets exactly those versions. Only used for the Python
+ * version it was made with (another Python may need other versions); otherwise none, and pip picks as before.
+ */
+function lockArgs(name, pyVersion, dir = path.join(__dirname, '..', 'ai', 'locks')) {
+  const file = path.join(dir, `${name}.txt`);
+  let text; try { text = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  const m = /\(Python (\d+\.\d+)\)/.exec(text.split('\n')[0] || '');
+  if (!m || m[1] !== pyVersion) return [];
+  return ['-c', file];
+}
 function basePython() {
   const fw = '/Library/Frameworks/Python.framework/Versions';
   const cands = [
@@ -127,7 +139,7 @@ async function setup(onEvent) {
       await run(venvPython(), ['-I', '-m', 'pip', 'install', '--upgrade', 'pip', 'setuptools', 'wheel'], { env, job });
       // pip's own lines ("Collecting torch", "Downloading … 74.3 MB") drive the bar: about 45 packages in all
       let n = 0;
-      await run(venvPython(), ['-I', '-m', 'pip', 'install', '--prefer-binary', PACKAGE], { env, job, onLine: l => {
+      await run(venvPython(), ['-I', '-m', 'pip', 'install', '--prefer-binary', ...lockArgs('kitten', base.version), PACKAGE], { env, job, onLine: l => {
         const m = /^(Collecting|Downloading|Installing collected packages|Building wheel)\s*(\S*)/.exec(l);
         if (!m) return;
         if (m[1] === 'Collecting') n++;
@@ -247,4 +259,4 @@ async function deleteVoice(id, trash) {
   return true;
 }
 
-module.exports = { setUserData, status, setup, cancelSetup, remove, speak, cancel, stop, myVoices, myVoice, saveVoice, deleteVoice, COMMIT, basePython, run };
+module.exports = { lockArgs, setUserData, status, setup, cancelSetup, remove, speak, cancel, stop, myVoices, myVoice, saveVoice, deleteVoice, COMMIT, basePython, run };

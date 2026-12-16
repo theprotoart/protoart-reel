@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Arrow with a note</title>
+<meta name="description" content="A note pops up and a hand-drawn arrow draws itself from it towards the middle. Move and size it onto what you're pointing at.">
+<meta name="reel-order" content="2">
+<script type="application/json" id="reel-fields">{
+  "note": { "label": "Note", "value": "Click here" },
+  "color": { "label": "Colour", "type": "color", "value": "#ff3b30" }
+}</script>
+<style>
+  html, body { margin: 0; background: transparent; }
+  #stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; font-family: "Marker Felt", "Chalkboard SE", "Comic Sans MS", system-ui, sans-serif; }
+  .note { position: absolute; left: 300px; top: 230px; padding: 18px 36px; border-radius: 22px; background: #fff; color: #111; font-size: 72px; font-weight: 700;
+    box-shadow: 0 12px 40px rgba(0,0,0,.45); transform: rotate(-4deg); animation: pop 0.5s cubic-bezier(.2, 1.5, .4, 1) both; }
+  svg { position: absolute; inset: 0; }
+  path { fill: none; stroke: var(--color); stroke-width: 16; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1200; stroke-dashoffset: 1200;
+    filter: drop-shadow(0 6px 10px rgba(0,0,0,.4)); animation: draw 0.9s 0.35s cubic-bezier(.5, 0, .2, 1) forwards; }
+  .head { animation-delay: 1.15s; animation-duration: 0.3s; }
+  @keyframes pop { from { transform: rotate(-4deg) scale(0); } to { transform: rotate(-4deg) scale(1); } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+</style></head>
+<body><div id="stage" data-composition-id="Arrow with a note" data-width="1920" data-height="1080">
+  <div class="note" data-field="note">Click here</div>
+  <svg viewBox="0 0 1920 1080" width="1920" height="1080">
+    <path d="M520 380 C 620 640, 780 640, 930 545"/>
+    <path class="head" d="M860 520 L 935 543 L 895 612"/>
+  </svg>
+</div></body></html>

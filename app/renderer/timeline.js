@@ -3,8 +3,9 @@
 // marquee-select, scrub (also while playing) and zoom from a single frame out to the whole project.
 import { cleanCopy } from './picturefix.js';
 import { el, $, popMenu, toast, ask } from './ui.js';
-import { clipEnd, isFree, addTrack, snap, trim, setSpeed, SPEED_STEPS, mediaById, duration, fmtTime, keyAt, withGroups, TRACK_LANES, gainToPos, posToGain, fmtDb, fmtPan, clamp, neighbour, roll, KEY_EASES, split, tidyCrossfades, cutsOn, crossfadeOverlaps, fadeShape, putKey, emptyTracks, OVERLAP_CUTS, applyCut, pushAlong, moveRange, uid } from './model.js';
+import { paramAt, clipEnd, isFree, addTrack, snap, trim, setSpeed, SPEED_STEPS, mediaById, duration, fmtTime, keyAt, withGroups, TRACK_LANES, gainToPos, posToGain, fmtDb, fmtPan, clamp, neighbour, roll, KEY_EASES, split, tidyCrossfades, cutsOn, crossfadeOverlaps, fadeShape, putKey, emptyTracks, OVERLAP_CUTS, applyCut, pushAlong, moveRange, uid, joinsOf, joinCut, versusTrimmed } from './model.js';
 import { peaksFor, posterFor } from './peaks.js';
+import { clipTint, colorMenu, CLIP_COLORS } from './clipcolors.js';
 import { mapAt, addPoint, movePoint, removePoint, linearRetime } from './lib/retime.js';
 import { musicLike, fitSource, refitTo, canFit, tryAnother } from './musicfit.js';
 import { renderingNow } from './fx.js';
@@ -20,7 +21,7 @@ import { fxRack, fxRackH } from './fxrack.js';
 import { roleButton, tint } from './automix.js';
 import { setZoomAt, moveZoomKey, removeZoomKey, removeDynZoom, dropZoomMoves, countZoomMoves } from './lib/dynzoom.js';
 import { soundTracks, ROLES } from './lib/automix.js';
-import { addFiller, playRange, fillerMenu, removeFiller } from './fillers.js';
+import { playRange } from './fillers.js';
 
 const LANE_H = 52;
 const CAP_H = 30;
@@ -46,7 +47,7 @@ function actLabel(a) {
 /** The sizes a track steps through (px): small, medium, large, extra large. */
 const TRACK_SIZES = [30, 58, 110, 170];
 
-const rowClass = h => (h < 34 ? ' rh-compact rh-tiny' : h < 50 ? ' rh-compact' : '');
+const rowClass = h => (h < 34 ? ' rh-compact rh-tiny' : h < 50 ? ' rh-compact' : h >= 80 ? ' rh-tall' : ''); // (1.21) tall: the name has a line of its own
 
 /** Moving something with two edges that can snap: where its start goes for the start's snap a or the end's b (each
  * already turned into a start), whichever edge caught something, the nearer if both did; t when neither did. */
@@ -56,6 +57,15 @@ export function nearerSnap(t, a, b) {
   return ca ? a : cb ? b : t;
 }
 
+/** (1.23) A label's look: a ⚔ round is bright (a lit header, like Protoart Studio's nodes: its colour, gold to start
+ * with, light on top, with dark letters on a light colour and white on a dark one); other labels as they were. */
+function labelLook(l) {
+  if (!l.vs) return { background: l.color || LABEL_COLORS[0][1] };
+  const c = l.colorPicked && /^#[0-9a-f]{6}$/i.test(l.color || '') ? l.color : '#e6c53f'; // (gold unless you picked one: the colour it got when made isn't a choice)
+  const n = parseInt(c.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return { background: `linear-gradient(180deg, color-mix(in srgb, ${c} 70%, #fff 30%), ${c} 55%, color-mix(in srgb, ${c} 82%, #000 18%))`, color: lum > 0.55 ? '#1a1406' : '#fff',
+    boxShadow: `0 0 0 1px #000, 0 0 0 2px color-mix(in srgb, ${c} 80%, #fff 20%), 0 0 10px color-mix(in srgb, ${c} 60%, transparent)`, textShadow: lum > 0.55 ? 'none' : '0 1px 1px rgba(0,0,0,.5)' };
+}
 export const LABEL_COLORS = [['Purple', '#6a3fd0'], ['Blue', '#2f6fd6'], ['Teal', '#14917f'], ['Green', '#3e9a35'], ['Orange', '#d0701e'], ['Red', '#c83a3a'], ['Pink', '#c2408d']];
 
 export class Timeline {
@@ -115,41 +125,9 @@ export class Timeline {
   /** A (select) or T (blade, like ScreenFlow's split tool): click a clip with the blade to cut it there. */
   /** ✚ CLIPS (keep a part): while on, dragging across the timeline marks a part to keep for Auto Edit. */
   setMarking(on) {
-    if (on && this.filling) this.setFilling(false);
     this.marking = !!on;
     document.getElementById('timeline')?.classList.toggle('marking', this.marking);
     for (const b of document.querySelectorAll('.keep-part-btn')) b.classList.toggle('lit', this.marking);
-  }
-  /** 〰 FILLER: while on, dragging across a voice track marks an um (or any filler sound) to teach Reel. */
-  setFilling(on) {
-    if (on && this.marking) this.setMarking(false);
-    this.filling = !!on;
-    document.getElementById('timeline')?.classList.toggle('filling', this.filling);
-    for (const b of document.querySelectorAll('.filler-btn')) b.classList.toggle('lit', this.filling);
-  }
-  /** The track row under a point on the tracks (a layout row), or null. */
-  _fillRowAt(clientY) {
-    const y = clientY - this.tracksEl.getBoundingClientRect().top;
-    return this.layout().find(r => y >= r.top && y < r.top + r.h) || null;
-  }
-  /** Fillers: a red band with a black zig-zag on their track. Click to hear one; drag its edges; right-click to teach. */
-  _drawFillers() {
-    const rows = new Map(this.layout().map(r => [r.tr.id, r]));
-    for (const f of this.doc.fillers || []) {
-      const r = rows.get(f.track); if (!r) continue;
-      const tag = el('span', { class: 'filler-tag' },
-        el('button', { text: '▶', title: 'Play this filler', onclick: e => { e.stopPropagation(); playRange(this.app, f.t0, f.t1); } }),
-        el('b', { text: (f.taught ? '✓ ' : '') + (f.word === 'umm' || !f.word ? 'UM' : f.word === 'not' ? 'NOT' : f.word.toUpperCase().slice(0, 10)) }),
-        el('button', { text: '×', title: 'Remove this filler', onclick: e => { e.stopPropagation(); removeFiller(this.app, f.id); } }));
-      const hl = el('div', { class: 'filler-h l', title: 'Drag to change where it starts' }), hr = el('div', { class: 'filler-h r', title: 'Drag to change where it ends' });
-      const box = el('div', { class: 'filler' + (f.taught ? ' taught' : ''), 'data-filler': f.id,
-        title: `Filler ${fmtTime(f.t0)} – ${fmtTime(f.t1)} · click ▶ to hear it · drag the edges · right-click to teach it`,
-        style: { left: this.x(f.t0) + 'px', top: (r.top + 2) + 'px', width: Math.max(6, this.x(f.t1 - f.t0)) + 'px', height: (r.h - 4) + 'px' } }, tag, hl, hr);
-      hl.addEventListener('pointerdown', e => this._fillerDrag(e, f.id, 't0'));
-      hr.addEventListener('pointerdown', e => this._fillerDrag(e, f.id, 't1'));
-      box.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); fillerMenu(this.app, f, e.clientX, e.clientY); });
-      this.tracksEl.append(box);
-    }
   }
   /**
    * What a filler scan found (the FILLERS list), on the timeline where each one is: a strip along the bottom of its
@@ -179,27 +157,6 @@ export class Timeline {
       });
       this.tracksEl.append(strip);
     }
-  }
-  _fillerDrag(e, id, edge) {
-    if (e.button !== 0) return;
-    e.preventDefault(); e.stopPropagation();
-    const app = this.app, f0 = (this.doc.fillers || []).find(f => f.id === id); if (!f0) return;
-    const orig = f0[edge], x0 = e.clientX, box = this.tracksEl.querySelector(`[data-filler="${id}"]`);
-    let v = orig, started = false;
-    const move = ev => {
-      if (!started) { if (Math.abs(ev.clientX - x0) < 2) return; started = true; }
-      v = Math.max(0, orig + this.t(ev.clientX - x0));
-      if (edge === 't0') v = Math.min(v, f0.t1 - 0.05); else v = Math.max(v, f0.t0 + 0.05);
-      const a = edge === 't0' ? v : f0.t0, b = edge === 't1' ? v : f0.t1;
-      if (box) { box.style.left = this.x(a) + 'px'; box.style.width = Math.max(6, this.x(b - a)) + 'px'; }
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
-      if (!started) return;
-      app.commit(d => { const f = (d.fillers || []).find(x => x.id === id); if (f) { f[edge] = v; delete f.taught; } });
-      const f = this.doc.fillers.find(x => x.id === id); if (f) playRange(app, f.t0, f.t1);
-    };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   }
   /** Drag a kept part's edge (start / end) or the whole part (move); it never runs into its neighbours. */
   /** Snap for parts: clip edges, markers, the playhead and the edges of the other parts (so parts meet exactly). */
@@ -312,8 +269,23 @@ export class Timeline {
       if (!c.audioOnly && m?.kind !== 'audio') c[side === 'in' ? 'transIn' : 'transOut'] = dur ? { type: 'fade', dur } : { type: 'none', dur: 0.5 };
     });
     popMenu(e.clientX, e.clientY, [
+      // (1.22) the versus video, round by round
+      c.versus ? null : ['⚔ A new round starts here (splash at this cut)…', () => import('./versus.js').then(v => v.addRound(app, { at: Math.abs(t - c.start) < 0.3 ? c.start : t }))],
+      c.versus ? null : ['⚔ Make this clip a versus round…', () => import('./versus.js').then(v => v.addRound(app, { span: [c.start, clipEnd(c)] }))],
+      c.versus ? ['⟲ Line up the versus video (everything back in place)', () => app.cmd('versus-lineup')] : null,
+      c.versus ? ['⟲ Resync graphics & sounds', () => app.cmd('versus-reline')] : null,
+      c.versus ? ['Clear all the versus graphics…', () => app.cmd('versus-clear')] : null,
+      null,
+      ['🎨 Clip colour…', () => colorMenu(app, e.clientX, e.clientY)],
+      null,
       ['Splice here', () => app.commit(d => { split(d, t, withGroups(d, [c.id])); })],
       ['Splice at playhead', () => app.cmd('split'), 'S'],
+      // (1.12) a splice taken back: the two pieces made one clip again (with the rest of the recording cut there)
+      ...joinsOf(this.doc, c).map(([a, b]) => [`⟷ Join the splice ${a === c ? 'at its end' : 'at its start'} (${fmtTime(b.start)})`, () => {
+        let n = 0;
+        app.commit(d => { n = joinCut(d, d.clips.find(x => x.id === a.id), d.clips.find(x => x.id === b.id)); });
+        if (n) { app.select(withGroups(app.doc, [a.id]), null); toast(`Splice joined${n > 1 ? ` on ${n} tracks` : ''}: one clip again. ⌘Z splits it back.`, 3500); }
+      }]),
       null,
       ['Duplicate', () => app.cmd('duplicate'), '⌘D'],
       ['Delete', () => app.cmd('delete'), '⌫'],
@@ -366,6 +338,12 @@ export class Timeline {
       audioish && (c.adrOriginal || app.selection.clips.length === 2) ? [c.adrOriginal ? 'Restore original take' : 'Align to guide (ADR)…', () => app.cmd('adr-align'), '⌥⌘A'] : null,
       audioish ? [c.spectral ? `Spectral edit… (${c.spectral.edits?.length || 0} edits)` : 'Spectral edit…', () => { app.select([c.id], null); app.cmd('spectral'); }, '⌥⌘S'] : null,
       m?.kind === 'video' && m.hasAudio && !c.audioOnly ? ['Detach audio', () => app.cmd('detach-audio')] : null,
+      // (1.20) words on screen for just this part: captions, or talking-text titles (the selected clips with it)
+      ...(m && (m.hasAudio || m.kind === 'audio') ? (() => {
+        const ids = (app.selection.clips.includes(c.id) ? app.selection.clips : [c.id]).filter(id => { const x = this.doc.clips.find(y => y.id === id), xm = x && mediaById(this.doc, x.media); return xm && (xm.hasAudio || xm.kind === 'audio'); });
+        const what = ids.length > 1 ? `these ${ids.length} clips` : 'this clip';
+        return [['💬 Make titles from what’s said in ' + what + '…', () => app.talkingTextFor(ids)], ['CC Make captions for ' + what + '…', () => app.captionsFor(ids)]];
+      })() : []),
       c.type === 'media' && (m?.kind === 'video' || audioish) ? [c.group ? '⚡ Auto Edit this clip (with its group)…' : '⚡ Auto Edit this clip…', () => { app.select([c.id], null); app.cmd('autoedit-clip'); }] : null,
       [c.disabled ? 'Enable clip' : 'Disable clip', () => app.cmd('disable'), 'V'],
       [c.locked ? 'Unlock' : 'Lock', () => app.cmd('lock')],
@@ -377,8 +355,8 @@ export class Timeline {
       ['Rename…', () => app.cmd('rename-clip')],
       null,
       m && ['video', 'image'].includes(m.kind) && !c.audioOnly ? ['▣ Picture in picture (corner; again: next corner)', () => app.cmd('pip')] : null,
-      m && ['video', 'image'].includes(m.kind) && !c.audioOnly ? ['🟩 Green screen (key out a colour)', () => app.cmd('green-screen')] : null,
-      m?.kind === 'video' && !c.audioOnly ? ['✂ Remove background (no green screen)', () => app.cmd('remove-background')] : null,
+      m && ['video', 'image'].includes(m.kind) && !c.audioOnly ? [c.flipX ? '↔ Unflip (back the way it was)' : '↔ Flip side to side', () => { if (!app.selection.clips.includes(c.id)) app.select([c.id]); app.cmd('flip'); }] : null,
+      m && ['video', 'image'].includes(m.kind) && !c.audioOnly ? ['✂ Remove background', () => app.cmd('remove-background')] : null,
       m?.kind === 'video' && !c.audioOnly ? [c.stab ? '🎥 Stabilize settings…' : '🎥 Stabilize (smooth a shaky camera)', () => app.cmd('stabilize')] : null,
       null,
       ['Copy effects (zooms, filters, sound effects)', () => app.cmd('copy-effects')],
@@ -457,7 +435,14 @@ export class Timeline {
   /** REMIX switch (by SNAP): the end of a music clip re-fits the song seamlessly instead of trimming. */
   get remixOn() { const r = $('#remix'); return !!(r && r.checked); }
   /** Does this clip's end re-fit the song (REMIX on, a sound clip, the last section of a fitted song)? */
-  remixable(c) { return this.remixOn && (c.musicFit ? musicLike(this.doc, c) : canFit(this.doc, c)); }
+  // (1.23) only music: not your voice (a microphone or voice-over take, or a clip on a dialogue track), whose end trims as normal
+  remixable(c) {
+    if (!this.remixOn) return false;
+    if (c.musicFit) return musicLike(this.doc, c);
+    const tr = this.doc.tracks.find(t => t.id === c.track), m = c.type === 'media' ? mediaById(this.doc, c.media) : null;
+    if (tr?.role === 'dialogue' || m?.role === 'mic' || m?.recording || c.versus) return false;
+    return canFit(this.doc, c) && musicLike(this.doc, c);
+  }
   get scrubAudio() { return $('#scrub')?.checked; }
   x(t) { return t * this.pps; }
   t(x) { return x / this.pps; }
@@ -584,8 +569,36 @@ export class Timeline {
   contentWidth() { return Math.max(this.scroll.clientWidth, this.x(duration(this.doc) + 30)); }
 
   // ---------------------------------------------------------------- render
+  /** (1.12) When tracks are switched off (hidden, muted, or silent because another is soloed), a bar over the timeline
+   * says so, with one button that turns them all back on (and, after Put parts together, Show the original tracks). */
+  _stateBar(doc, anySolo) {
+    const host = document.getElementById('timeline');
+    if (!host) return;
+    let bar = host.querySelector('.tl-statebar');
+    const hid = doc.tracks.filter(t => t.hidden), mut = doc.tracks.filter(t => t.muted), unsolo = anySolo ? doc.tracks.filter(t => !t.solo) : [];
+    if (!hid.length && !mut.length && !unsolo.length && !doc.assembled) { bar?.remove(); return; }
+    if (!bar) { bar = el('div', { class: 'tl-statebar' }); host.append(bar); }
+    const names = l => l.slice(0, 3).map(t => `“${t.name || 'Track'}”`).join(', ') + (l.length > 3 ? ` +${l.length - 3}` : '');
+    const parts = [hid.length && `${hid.length} hidden (${names(hid)})`, mut.length && `${mut.length} muted`, anySolo && `solo on: ${unsolo.length} silent`].filter(Boolean);
+    bar.replaceChildren(
+      el('span', { class: 'sb-icon', text: '⚠' }),
+      el('span', { class: 'sb-text', text: parts.length ? `Tracks switched off: ${parts.join(' · ')}. Their clips look faded and don’t play or export.` : 'Parts were put together; the original tracks are hidden.' }),
+      doc.assembled ? el('button', { class: 'tool', text: '↩ SHOW THE ORIGINAL TRACKS', title: 'Back to the edit as it was before Put parts together', onclick: () => this.app.cmd('show-originals') }) : null,
+      parts.length ? el('button', { class: 'tool sb-go', text: 'SHOW & UNMUTE ALL', title: 'Every track shown and heard again (solo turned off)', onclick: () => this.app.commit(d => { for (const t of d.tracks) { delete t.hidden; delete t.muted; delete t.solo; } }) }) : null);
+  }
+
   render() {
     if (!this.doc) return;
+    // (1.23) a story's ＋ STEP (＋ CHAPTER, ＋ PART, ＋ MOMENT): in a project of that style, or with parts already
+    { const st = this.doc.style, pk = ['tutorial', 'documentary', 'review', 'reaction'].includes(st) ? st : ['tutorial', 'documentary', 'review', 'reaction'].includes(this.doc.plan?.kind) ? this.doc.plan.kind : (this.doc.labels || []).some(l => l.part || l.plan) ? 'tutorial' : '';
+      document.body.classList.toggle('has-parts', !!pk);
+      const b = document.querySelector('.part-key'); if (b && pk) b.textContent = '＋ ' + { tutorial: 'STEP', documentary: 'CHAPTER', review: 'PART', reaction: 'MOMENT' }[pk]; }
+    { const vs = !!(this.doc.versus || (this.doc.versusList || []).length || this.doc.clips.some(c => c.vsSide || c.versus)), b = this.playheadEl?.querySelector('.ph-add');
+      const pk = ['tutorial', 'documentary', 'review', 'reaction'].find(k => k === this.doc.style || k === this.doc.plan?.kind) || ((this.doc.labels || []).some(l => l.part || l.plan) ? 'tutorial' : '');
+      if (b) { const one = vs ? 'ROUND' : { tutorial: 'STEP', documentary: 'CHAPTER', review: 'PART', reaction: 'MOMENT' }[pk];
+        b.hidden = !one; if (one) { b.textContent = (vs ? '⚔ ＋ ' : '＋ ') + one; b.dataset.cmd = vs ? 'versus-round' : 'part-here'; b.title = `A new ${one.toLowerCase()} here, at the playhead (put a recording in, or record one, and the rest moves over)`; } } }
+    document.body.classList.toggle('has-music', this.doc.clips.some(c => c.type === 'media' && !c.versus && musicLike(this.doc, c))); // (1.23: the remix keys show with music)
+    document.body.classList.toggle('has-vs', !!(this.doc.versus || (this.doc.versusList || []).length || this.doc.clips.some(c => c.vsSide || c.versus))); // (1.23: ⚔ VS ROUND shows with a versus video)
     tidyCrossfades(this.doc);
     this._soundIds = null; // which tracks have sound (for the role tags), worked out again each draw
     try { this._unsynced = new Map(outOfSync(this.doc).map(x => [x.clip.id, x])); } catch (err) { console.warn('sync check', err); this._unsynced = new Map(); }
@@ -595,11 +608,19 @@ export class Timeline {
     this.tracksEl.replaceChildren();
     this.heads.replaceChildren();
     const anySolo = doc.tracks.some(t => t.solo);
+    this._stateBar(doc, anySolo);
     if (this.capH()) { this.tracksEl.append(this._captionLane(W)); this.heads.append(this._captionHead()); }
     for (const [i, row] of this.layout().entries()) {
       const tr = row.tr;
       const r = el('div', { class: 'tl-row' + (tr.locked ? ' locked-track' : '') + (tr.hidden ? ' hidden-track' : '') + (anySolo && !tr.solo ? ' unsoloed' : '') + rowClass(row.h), 'data-track': tr.id, style: { height: row.h + 'px' } });
       r.style.setProperty('--track-h', row.h + 'px'); // its clips are sized from it
+      // (1.12) a track that's hidden, muted or left silent by a solo says so on its lane, and a click turns it back on
+      if (tr.hidden || tr.muted || (anySolo && !tr.solo)) {
+        const what = [tr.hidden && 'HIDDEN', tr.muted && 'MUTED', anySolo && !tr.solo && !tr.muted && 'SILENT (another track is soloed)'].filter(Boolean).join(' & ');
+        r.append(el('button', { class: 'lane-state', text: `${what} · click to turn back on`, title: 'This track is switched off, so its clips look faded. Click to show and unmute it (the H and M buttons on its left do the same)',
+          onpointerdown: e => e.stopPropagation(),
+          onclick: e => { e.stopPropagation(); this.app.commit(d => { const t = d.tracks.find(k => k.id === tr.id); delete t.hidden; delete t.muted; if (anySolo && !tr.solo) for (const k of d.tracks) delete k.solo; }); } }));
+      }
       for (const c of doc.clips.filter(c => c.track === tr.id)) r.append(this._clipEl(c, sel.has(c.id)));
       // a ⧓ on every cut where two pictures meet: click to pick a transition (CapCut-style)
       for (const [a, b] of cutsOn(doc, tr.id)) {
@@ -607,8 +628,25 @@ export class Timeline {
         if (a.audioOnly || b.audioOnly || ma?.kind === 'audio' || mb?.kind === 'audio') continue;
         const has = b.transIn && b.transIn.type !== 'none';
         const btn = el('button', { class: 'cut-btn' + (has ? ' on' : ''), title: has ? 'Transition here: click to change it' : 'Add a transition here', style: { left: this.x(clipEnd(a)) + 'px' }, text: '⧓' });
-        btn.addEventListener('pointerdown', e => e.stopPropagation());
-        btn.addEventListener('click', e => { e.stopPropagation(); const open = document.querySelector('.tp-panel'); if (open?._setCut) open._setCut([a, b]); else openTransitions(this.app, [a, b]); });
+        // (1.23) the ⧓ sits on the cut, over the clips' trim edges: dragged sideways, it trims the clip before it instead
+        // (shorter or longer; what's after follows), so the edge is easy to grab; a click still picks a transition
+        let dragged = false;
+        btn.addEventListener('pointerdown', e => {
+          e.stopPropagation(); dragged = false; if (e.button !== 0) return;
+          const x0 = e.clientX, y0 = e.clientY;
+          const mv = ev => {
+            if (Math.abs(ev.clientX - x0) < 4) return;
+            off(); dragged = true;
+            const edgeEl = this.tracksEl.querySelector(`.clip[data-id="${a.id}"] .edge.r`);
+            const live = this.doc.clips.find(k => k.id === a.id);
+            if (!edgeEl || !live || live.locked) return;
+            this._clipPointer({ button: 0, clientX: x0, clientY: y0, target: edgeEl, altKey: e.altKey, shiftKey: false, metaKey: false, stopPropagation() {}, preventDefault() {} }, live);
+            window.dispatchEvent(new PointerEvent('pointermove', { clientX: ev.clientX, clientY: ev.clientY }));
+          };
+          const off = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', off); };
+          window.addEventListener('pointermove', mv); window.addEventListener('pointerup', off);
+        });
+        btn.addEventListener('click', e => { e.stopPropagation(); if (dragged) { dragged = false; return; } const open = document.querySelector('.tp-panel'); if (open?._setCut) open._setCut([a, b]); else openTransitions(this.app, [a, b]); });
         r.append(btn);
       }
       this.tracksEl.append(r);
@@ -626,12 +664,35 @@ export class Timeline {
     for (const m of doc.markers || []) {
       const line = el('div', { class: 'marker', style: { left: this.x(m.t) + 'px' } });
       // a flag to grab: click jumps there, right-click to rename or delete, ⌥-click deletes
-      const flag = el('div', { class: 'marker-flag', title: `${m.label || 'Marker'} (${fmtTime(m.t)}) · click to jump · right-click to rename or delete · ⌥-click deletes` });
+      const flag = el('div', { class: 'marker-flag', title: `${m.label || 'Marker'} (${fmtTime(m.t)}) · click to jump · drag to move · right-click to rename, splice or delete · ⌥-click deletes` });
       flag.addEventListener('pointerdown', ev => {
         ev.stopPropagation(); ev.preventDefault();
         if (ev.button !== 0) return;
-        if (ev.altKey) { this.app.commit(d => { d.markers = d.markers.filter(x => !(Math.abs(x.t - m.t) < 1e-6 && x.label === m.label)); }); toast('Marker deleted (⌘Z brings it back).', 2500); return; }
-        this.app.seek(m.t);
+        const same = x => (m.id ? x.id === m.id : Math.abs(x.t - m.t) < 1e-6 && x.label === m.label);
+        if (ev.altKey) { this.app.commit(d => { d.markers = d.markers.filter(x => !same(x)); }); toast('Marker deleted (⌘Z brings it back).', 2500); return; }
+        // (1.12) drag the flag to move the marker (it snaps to clip edges, other markers and the playhead); a click
+        // without moving jumps there
+        const x0 = ev.clientX, others = { ...this.doc, markers: (this.doc.markers || []).filter(x => !same(x)) };
+        let to = m.t, moved = false;
+        try { flag.setPointerCapture(ev.pointerId); } catch { /* fine */ }
+        const move = e => {
+          if (!moved && Math.abs(e.clientX - x0) < 4) return;
+          moved = true;
+          let t = Math.max(0, m.t + this.t(e.clientX - x0));
+          if (this.snapOn && !e.shiftKey) t = this._snap(others, t, this._tol(), [], [this.app.player.time]);
+          to = t;
+          line.style.left = this.x(t) + 'px';
+          flag.title = `${m.label || 'Marker'} → ${fmtTime(t)}`;
+          line.classList.add('dragging');
+        };
+        const up = () => {
+          flag.removeEventListener('pointermove', move); flag.removeEventListener('pointerup', up); flag.removeEventListener('pointercancel', up);
+          line.classList.remove('dragging');
+          if (!moved) { this.app.seek(m.t); return; }
+          if (Math.abs(to - m.t) < 1e-4) return;
+          this.app.commit(d => { const k = d.markers.find(same); if (k) k.t = to; d.markers.sort((a, b) => a.t - b.t); });
+        };
+        flag.addEventListener('pointermove', move); flag.addEventListener('pointerup', up); flag.addEventListener('pointercancel', up);
       });
       flag.addEventListener('contextmenu', ev => { ev.preventDefault(); ev.stopPropagation(); this._markerMenu(m, ev.clientX, ev.clientY); });
       line.append(flag);
@@ -656,7 +717,6 @@ export class Timeline {
         this.tracksEl.append(el('div', { class: 'part-keep', 'data-part': p.id, style: { left: this.x(p.t0) + 'px', width: Math.max(4, this.x(p.t1 - p.t0)) + 'px', height: H + 'px' } }, tag, hl, hr));
       });
     }
-    this._drawFillers();
     this._drawUms();
     this.tracksEl.style.height = this.totalH() + 'px';
     this.drawRuler();
@@ -821,21 +881,24 @@ export class Timeline {
     });
     const head = el('div', { class: 'tl-head' + (tr.solo ? ' soloed' : '') + rowClass(rh), 'data-track': tr.id, style: { height: rh + 'px' }, oncontextmenu: e => { if (e.target.closest('select, input')) return; e.preventDefault(); app.trackMenu(tr, e.clientX, e.clientY); } },
       el('div', { class: 'th-top' }, grip,
-        el('span', { class: 'tname', text: tr.name, title: 'Drag to move the track · double-click to rename', ondblclick: () => app.renameTrack(tr), onpointerdown: e => this._dragTrack(e, tr, true) }),
+        el('span', { class: 'tname', text: (tr.character ? '☺ ' : tr.versus && !/versus/i.test(tr.name) ? 'VS ' : '') + tr.name, title: (tr.character ? 'Character track: new poses go here (right-click to change) · ' : tr.versus ? 'Versus track: only the versus video’s pieces go here (⌘F › Versus video › Repair puts missing ones back) · ' : '') + 'Drag to move the track · double-click to rename', ondblclick: () => app.renameTrack(tr), onpointerdown: e => this._dragTrack(e, tr, true) }),
         sound ? roleButton(app, tr, { dot: true }) : null,
-        btn('S', tr.solo, 'Solo: hear only soloed tracks', () => app.commit(() => { tr.solo = !tr.solo; }), 'solo'),
-        btn('M', tr.muted, 'Mute this track', () => app.commit(() => { tr.muted = !tr.muted; }), 'mute'),
-        btn('H', tr.hidden, 'Hide this track’s picture', () => app.commit(() => { tr.hidden = !tr.hidden; })),
+        btn('S', tr.solo, tr.solo ? 'SOLO is on: only soloed tracks are heard. Click to turn it off' : 'Solo: hear only soloed tracks', () => app.commit(() => { tr.solo = !tr.solo; }), 'solo'),
+        btn('M', tr.muted, tr.muted ? 'MUTED: this track isn’t heard. Click to unmute' : 'Mute this track', () => app.commit(() => { tr.muted = !tr.muted; }), 'mute'),
+        btn('H', tr.hidden, tr.hidden ? 'HIDDEN: this track’s picture isn’t shown or exported. Click to show it' : 'Hide this track’s picture', () => app.commit(() => { tr.hidden = !tr.hidden; }), 'hide'),
         btn(tr.locked ? '🔒' : '🔓', !!tr.locked, tr.locked ? 'Locked: nothing on this track can be changed. Click to unlock' : 'Lock this track so nothing on it can be changed (moved, trimmed, cut, deleted) and edits elsewhere leave it alone', () => app.toggleTrackLock(tr), 'lockbtn'),
         btn('fx', !!tr.fxOpen || (tr.fx || []).some(f => !f.off), `Effects on this track${(tr.fx || []).length ? ` (${tr.fx.length})` : ''}: EQ, compressor, de-esser, reverb… Click to open the rack`, () => app.commit(() => { tr.fxOpen = !tr.fxOpen; }), 'fxbtn'),
-        btn('↑', false, 'Move track up (⌥-click: down). Right-click the header for more', e => app.commit(() => { const d = e?.altKey ? 1 : -1; if (i + d >= 0 && i + d < doc.tracks.length) doc.tracks.splice(i + d, 0, doc.tracks.splice(i, 1)[0]); })),
-        btn('×', false, 'Delete this track (asks first when it has clips)', () => app.removeTrack(tr))),
+        btn('↑', false, 'Move track up (⌥-click: down). Right-click the header for more', e => app.commit(() => { const d = e?.altKey ? 1 : -1; if (i + d >= 0 && i + d < doc.tracks.length) doc.tracks.splice(i + d, 0, doc.tracks.splice(i, 1)[0]); }), 'upbtn'),
+        btn('×', false, 'Delete this track (asks first when it has clips)', () => app.removeTrack(tr), 'delbtn')),
       el('div', { class: 'th-bottom' }, laneSel,
         el('span', { class: 'th-k' }, el('i', { text: 'VOL' }), knob('volume')),
-        el('span', { class: 'th-k' }, el('i', { text: 'PAN' }), knob('pan'))));
+        el('span', { class: 'th-k' }, el('i', { text: 'PAN' }), knob('pan')),
+        // (1.12) the clips' speed chips and stretch handles on this track, on or off (off: nothing gets sped up by accident)
+        btn('⊙', !tr.noSpeed, tr.noSpeed ? 'Speed controls are hidden on this track’s clips (their speeds stay as they are). Click to show them' : 'Speed controls (the ⊙ 100% chip and the stretch handle) on this track’s clips. Click to hide them', () => app.commit(() => { tr.noSpeed = !tr.noSpeed || undefined; }), 'speedbtn')));
     head.append(sizeKeys, edge);
     head.style.setProperty('--track-h', rh + 'px');
     tint(head, tr);
+    if (/^#[0-9a-f]{6}$/i.test(tr.color || '')) head.style.boxShadow = `inset 5px 0 0 ${tr.color}`; // (1.23) its colour, beside its name
     return head;
   }
 
@@ -1072,10 +1135,13 @@ export class Timeline {
   _clipEl(c, selected) {
     const m = c.type === 'media' ? mediaById(this.doc, c.media) : null;
     const kind = c.audioOnly ? 'audio' : c.type === 'media' ? (m ? m.kind : 'video') : c.type;
-    const name = c.type === 'text' ? (c.text?.content || 'Text').split('\n')[0] : c.name || (m && m.name) || c.type;
-    const tags = (c.reversed ? ' ◀◀' : '') + (c.speed && Math.round(c.speed * 100) !== 100 ? `  ${Math.round(c.speed * 100)}%` : '') + (c.audio?.mute && c.detached ? '  (sound detached)' : '');
+    const name = c.type === 'text' ? (c.text?.content || 'Text').split('\n')[0] : c.type === 'nest' ? `▣ ${c.name || 'Nested clip'}` : c.name || (m && m.name) || c.type;
+    const tags = (c.reversed ? ' ◀◀' : '') + (c.speed && Math.round(c.speed * 100) !== 100 ? `  ${Math.round(c.speed * 100)}%` : '') + (Number(c.audio?.pitch) ? `  ♪${c.audio.pitch > 0 ? '+' : ''}${c.audio.pitch}` : '') + (c.audio?.mute && c.detached ? '  (sound detached)' : '');
     const e = el('div', { class: `clip ${kind}${selected ? ' selected' : ''}${c.locked ? ' locked' : ''}${c.group ? ' grouped' : ''}${c.bounced ? ' bounced-src' : ''}${c.bounceOf ? ' bounced' : ''}`, 'data-id': c.id, style: { left: this.x(c.start) + 'px', width: Math.max(4, this.x(c.duration)) + 'px' } },
       el('div', { class: 'cname', text: (c.locked ? '🔒 ' : '') + name + tags }));
+    // (1.23) a colour you gave the clip (or its track), so it's easy to spot
+    const tint = clipTint(this.doc, c);
+    if (tint) { e.classList.add('tinted'); e.style.setProperty('--tint', tint); }
     // out of sync with its picture (same recording): a red badge with how far; click it to put it back
     const off = this._unsynced?.get(c.id);
     if (off) {
@@ -1191,12 +1257,15 @@ export class Timeline {
         badges.append(gb);
       }
       const sp = c.speed || 1;
-      const sb = el('button', { class: 'cbadge speed' + (sp !== 1 ? ' changed' : ''), title: 'Clip speed (stretch): click for choices; or drag the ◢ handle at the clip’s end', innerHTML: `<i class="ico-speed"></i><span>${Math.round(sp * 100)}%</span>` });
-      sb.addEventListener('pointerdown', ev => ev.stopPropagation());
-      sb.addEventListener('click', ev => { ev.stopPropagation(); this.app.select([c.id], null); openSpeedPanel(this.app, c.id, ev.clientX, ev.clientY); });
-      badges.append(sb);
+      const speedOn = !this.doc.tracks.find(t => t.id === c.track)?.noSpeed; // the track's ⊙ button
+      const sb = !speedOn ? null : el('button', { class: 'cbadge speed' + (sp !== 1 ? ' changed' : ''), title: 'Clip speed (stretch): click for choices; or drag the ◢ handle at the clip’s end', innerHTML: `<i class="ico-speed"></i><span>${Math.round(sp * 100)}%</span>` });
+      if (sb) {
+        sb.addEventListener('pointerdown', ev => ev.stopPropagation());
+        sb.addEventListener('click', ev => { ev.stopPropagation(); this.app.select([c.id], null); openSpeedPanel(this.app, c.id, ev.clientX, ev.clientY); });
+        badges.append(sb);
+      }
       e.append(badges);
-      if (!c.locked) {
+      if (!c.locked && speedOn) {
         const st = el('div', { class: 'stretch-h', title: 'Stretch: drag to change the clip’s speed (its length follows). Fades are the white squares at the top corners.' });
         st.addEventListener('pointerdown', ev => this._retimeDrag(ev, c, 'end'));
         e.append(st);
@@ -1325,7 +1394,11 @@ export class Timeline {
     peaksFor(this.app, m).then(peaks => {
       if (!peaks || !host.isConnected) return;
       const n = Math.min(3000, Math.ceil(w / TILE)), tw = Math.ceil(w / n);
-      const snap = { in: c.in || 0, dur: c.duration, speed: c.speed || 1, retime: c.retime || null };
+      // (1.20) drawn at the clip's gain (its volume and volume points): turn a clip up and its waveform grows, so
+      // clips can be matched by eye; what would clip shows red
+      const keyed = !!c.keys?.['audio.volume'];
+      const gainAt = keyed ? (local => { const v = paramAt(c, 'audio.volume', local); return v == null ? 1 : v; }) : null;
+      const snap = { in: c.in || 0, dur: c.duration, speed: c.speed || 1, retime: c.retime || null, gain: c.audio?.volume ?? 1, gainAt };
       for (let i = 0; i < n; i++) {
         const x0 = i * tw, width = Math.min(tw, w - x0);
         if (width <= 0) break;
@@ -1352,9 +1425,11 @@ export class Timeline {
   _drawWaveTile(tile, c, peaks, x0, width, w) {
     const h = 40, cv = el('canvas', { class: 'wave' });
     cv.width = width; cv.height = h;
+    cv.dataset.gain = String(c.gain ?? 1); // what it was drawn at (a gain drag scales it live from this)
     tile.append(cv);
     const g = cv.getContext('2d');
-    g.fillStyle = 'rgba(190,255,215,0.55)';
+    const ok = 'rgba(190,255,215,0.55)', hot = 'rgba(255,90,70,0.9)';
+    g.fillStyle = ok;
     const rate = peaks.rate, span = c.dur * c.speed;
     for (let x = 0; x < width; x++) {
       // with a time map (Elastic Wave, retime curve) the waveform follows it: stretched parts look stretched
@@ -1362,8 +1437,10 @@ export class Timeline {
       const t0 = at(x0 + x), t1 = at(x0 + x + 1);
       let v = 0;
       for (let i = Math.floor(t0 * rate); i <= Math.floor(t1 * rate) && i < peaks.data.length; i++) v = Math.max(v, peaks.data[i] || 0);
-      const vh = Math.max(1, v * (h - 4));
+      v *= c.gainAt ? c.gainAt(((x0 + x) / w) * c.dur) : (c.gain ?? 1);
+      const vh = Math.max(1, Math.min(1, v) * (h - 4));
       g.fillRect(x, (h - vh) / 2, 1, vh);
+      if (v > 1) { g.fillStyle = hot; g.fillRect(x, 2, 1, 3); g.fillRect(x, h - 5, 1, 3); g.fillStyle = ok; } // would clip
     }
   }
 
@@ -1486,6 +1563,7 @@ export class Timeline {
           if (Array.isArray(before)) keys().forEach((p, i) => { p.v = Math.round(clamp(gain(db(before[i]) + delta), 0, 2) * 1000) / 1000; });
           else c.audio = { ...(c.audio || {}), volume: Math.round(clamp(gain(db(before) + delta), 0, 2) * 1000) / 1000 };
           showTip(e2, `Clip volume ${delta >= 0 ? '+' : ''}${delta.toFixed(1)} dB${Array.isArray(before) ? ' (all points)' : ` · ${L.fmt(base())}`}`);
+          if (!Array.isArray(before)) this._waveLive(wrap.closest('.clip'), c.audio.volume);
         }
         draw();
         app.changed({ light: true, keepInspector: true, noTimeline: true });
@@ -1732,9 +1810,13 @@ export class Timeline {
     const box = el('div', { class: 'tl-labels' });
     for (const l of this.doc.labels || []) {
       const w = Math.max(14, this.x(l.t1 - l.t0));
-      const tag = el('div', { class: 'tl-label', title: `${l.text} · ${fmtTime(l.t0)}–${fmtTime(l.t1)} · click to put the playhead there · drag to move this section of the edit (everything in it) · ⌥-drag to move just the label · drag either end to resize · double-click to rename · right-click for more`,
-        style: { left: this.x(l.t0) + 'px', width: w + 'px', background: l.color || LABEL_COLORS[0][1] } },
-        el('i', { class: 'tl-label-end tl-label-start', title: 'Drag to move where the label starts' }), el('span', { text: l.text }), el('i', { class: 'tl-label-end', title: 'Drag to move where the label ends' }));
+      // (1.22) a versus round: ⚔, who won on its right end; its graphics follow it
+      const won = l.vs ? this._roundWinner(l) : null;
+      const tag = el('div', { class: 'tl-label' + (l.vs ? ' vs-round' : ''), title: l.vs ? `⚔ Round: ${l.text} · ${fmtTime(l.t0)}–${fmtTime(l.t1)}${won ? ` · won by ${won.name}` : ' · not decided yet'} · drag to move it (everything in it goes with it) · drag an end to change where it starts or ends · double-click to rename · right-click to pick who won or take it out. Its splashes, energy bars and results follow it.` : `${l.text} · ${fmtTime(l.t0)}–${fmtTime(l.t1)} · click to put the playhead there · drag to move this section of the edit (everything in it) · ⌥-drag to move just the label · drag either end to resize · double-click to rename · right-click for more`,
+        style: { left: this.x(l.t0) + 'px', width: w + 'px', ...labelLook(l) } },
+        el('i', { class: 'tl-label-end tl-label-start', title: 'Drag to move where the label starts' }), el('span', { text: (l.vs ? '⚔ ' : '') + l.text }),
+        won ? el('b', { class: 'vs-won', text: won.short, style: { background: won.color } }) : null,
+        el('i', { class: 'tl-label-end', title: 'Drag to move where the label ends' }));
       tag.addEventListener('pointerdown', e => {
         if (e.target.classList.contains('tl-label-start')) this._labelDrag(e, l.id, 'start');
         else if (e.target.classList.contains('tl-label-end')) this._labelDrag(e, l.id, 'end');
@@ -1846,10 +1928,54 @@ export class Timeline {
     };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   }
+  /** (1.22) Who won a versus round section: { name, short, color }, or null. */
+  _roundWinner(l) {
+    const v = [...(this.doc.versusList || []), this.doc.versus].find(x => x && x.id === l.vs);
+    if (!v || !l.winner) return null;
+    if (l.winner === 'tie') return { name: 'a tie', short: 'TIE', color: '#8a8a8a' };
+    const s = v[l.winner]; if (!s) return null;
+    return { name: s.name, short: String(s.name || '').slice(0, 10).toUpperCase(), color: s.color || '#555' };
+  }
+  /** (1.23) A colour for ruler labels (a ⚔ round, or all of them): the label colours and the clip colours. */
+  _labelColors(x, y, ids) {
+    const app = this.app, cur = (this.doc.labels || []).find(q => q.id === ids[0])?.color;
+    const set = c => app.commit(d => { for (const k of d.labels || []) if (ids.includes(k.id)) { if (c) { k.color = c; k.colorPicked = true; } else { delete k.color; delete k.colorPicked; } } });
+    const seen = new Set(), list = [...LABEL_COLORS, ...CLIP_COLORS.map(([n, c]) => [n, c])].filter(([n]) => !seen.has(n) && seen.add(n));
+    popMenu(x, y, [
+      ...list.map(([n, c]) => [`${cur === c ? '✓' : '\u2003'} ${n}`, () => set(c)]),
+      null,
+      [`${!cur ? '✓' : '\u2003'} Default`, () => set(null)],
+    ]);
+  }
+
   _labelMenu(l, x, y) {
     const app = this.app;
+    if (l.vs) {
+      const v = [...(this.doc.versusList || []), this.doc.versus].find(q => q && q.id === l.vs);
+      const set = w => app.commit(d => { const k = d.labels.find(q => q.id === l.id); if (k) k.winner = w; });
+      popMenu(x, y, [
+        [`⚔ Round “${l.text}”: who won?`, null],
+        ...(v ? [['a', v.a?.name], ['b', v.b?.name]].map(([s, n]) => [`${l.winner === s ? '✓' : '\u2003'} ${n || (s === 'a' ? 'Left' : 'Right')}`, () => set(s)]) : []),
+        [`${l.winner === 'tie' ? '✓' : '\u2003'} A tie`, () => set('tie')],
+        [`${!l.winner ? '✓' : '\u2003'} Not decided yet`, () => set(null)],
+        null,
+        [`Go to “${l.text}”`, () => app.seek(l.t0)],
+        ['Rename…', () => this._renameLabel(l.id)],
+        // (1.23) its colour on the ruler (this round, or every round of this fight)
+        ['🎨 Colour this round…', () => this._labelColors(x, y, [l.id])],
+        ['🎨 Colour every round…', () => this._labelColors(x, y, (this.doc.labels || []).filter(q => q.vs === l.vs).map(q => q.id))],
+        ['↔ Move this round (everything in it)…', () => this.moveSection(l.t0, l.t1)],
+        null,
+        ['Take this round out', () => app.commit(d => { d.labels = d.labels.filter(q => q.id !== l.id); })],
+        // (1.23) every round at once, with the graphics they made (asks first; ⌘Z puts it back)
+        ['⟲ Resync graphics & sounds', () => app.cmd('versus-reline')],
+        [`Clear all ${(this.doc.labels || []).filter(q => q.vs === l.vs).length} rounds…`, () => import('./versus.js').then(m => m.clearVersus(app, { only: l.vs }))],
+      ]);
+      return;
+    }
     popMenu(x, y, [
       [`Go to “${l.text}”`, () => app.seek(l.t0)],
+      [`⚔ Make “${l.text}” a versus round…`, () => import('./versus.js').then(v => v.addRound(app, { span: [l.t0, l.t1], name: l.text }))],
       ['Rename…', () => this._renameLabel(l.id)],
       ...LABEL_COLORS.map(([n, c]) => [`${l.color === c ? '✓' : '\u2003'} ${n}`, () => app.commit(d => { const k = d.labels.find(q => q.id === l.id); if (k) k.color = c; })]),
       null,
@@ -1905,12 +2031,16 @@ export class Timeline {
     toast(`Moving ${fmtTime(a)}–${fmtTime(b)}: click where it should start (Esc to cancel). Lock a track to keep it where it is.`, 6000);
   }
 
-  /** Right-click a marker: rename it, delete it, or delete them all. */
+  /** Right-click a marker: splice there (or at every one), rename it, delete it, or delete them all. */
   _markerMenu(m, x, y) {
     const app = this.app, same = a => Math.abs(a.t - m.t) < 1e-6 && a.label === m.label;
     const n = (this.doc.markers || []).length;
     popMenu(x, y, [
       ['Jump here', () => app.seek(m.t)],
+      ['✂ Splice here (at this marker)', () => app.spliceAtMarkers(m)],
+      (() => { const k = (this.doc.markers || []).filter(x => x.mark || x.claps).length; return k > 1 && (m.mark || m.claps) ? [`✂ Splice at all ${k} ◆ Mark / ✂ Clap markers`, () => app.spliceAtMarkers('marks')] : null; })(),
+      n > 1 ? [`✂ Splice at all ${n} markers`, () => app.spliceAtMarkers('all')] : null,
+      null,
       ['Rename marker…', async () => { const { promptText } = await import('./ui.js'); const v = await promptText('Rename marker', 'Name', m.label || ''); if (v != null) app.commit(d => { const k = d.markers.find(same); if (k) k.label = String(v).slice(0, 80); }); }],
       null,
       [`Delete this marker${m.label ? ` (“${m.label}”)` : ''}`, () => { app.commit(d => { d.markers = d.markers.filter(k => !same(k)); }); toast('Marker deleted (⌘Z brings it back).', 2500); }],
@@ -1938,29 +2068,17 @@ export class Timeline {
         i >= 0 ? [`Remove section ${i + 1}`, () => this.app.cmd('remove-section:' + secs[i].id)] : null,
         ['Add In–Out as a section  (X)', () => this.app.cmd('add-section')],
         secs.length ? [`Clear all ${secs.length} sections`, () => this.app.cmd('clear-sections')] : null,
+        secs.length ? [`▣ Put the ${secs.length} parts together (compound clip)`, () => this.app.cmd('assemble-parts')] : null,
+        this.doc?.assembled ? ['Show the original tracks (hide the parts’ tracks)', () => this.app.cmd('show-originals')] : null,
         null,
         ['⚡ Auto Edit…', () => this.app.cmd('auto-edit')],
       ]);
     });
     this.playheadEl.querySelector('.ph-head')?.addEventListener('pointerdown', e => { e.stopPropagation(); this._scrub(e); });
-    // 〰 FILLER: drag across an um on a track to mark it; click inside one to hear it
-    this.scroll.addEventListener('pointerdown', e => {
-      if (!this.filling || e.button !== 0 || e.target.closest('.filler-tag, .filler-h, #tl-ruler')) return;
-      const row = this._fillRowAt(e.clientY); if (!row) return;
-      e.preventDefault(); e.stopPropagation();
-      const t0 = Math.max(0, this._timeAt(e.clientX));
-      const inside = (this.doc.fillers || []).find(f => f.track === row.tr.id && t0 >= f.t0 && t0 <= f.t1);
-      if (inside) { playRange(this.app, inside.t0, inside.t1); return; }
-      const band = el('div', { class: 'filler new', style: { left: this.x(t0) + 'px', top: (row.top + 2) + 'px', width: '2px', height: (row.h - 4) + 'px' } });
-      this.tracksEl.append(band);
-      let t1 = t0;
-      const move = ev => { t1 = Math.max(0, this._timeAt(ev.clientX)); const a = Math.min(t0, t1), b = Math.max(t0, t1); band.style.left = this.x(a) + 'px'; band.style.width = Math.max(2, this.x(b - a)) + 'px'; };
-      const up = () => {
-        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); band.remove();
-        addFiller(this.app, t0, t1, row.tr.id);
-      };
-      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
-    }, true);
+    // (1.23) the round (or step, chapter…) button riding on the playhead: one click, a new one right here
+    { const b = this.playheadEl.querySelector('.ph-add');
+      b?.addEventListener('pointerdown', e => e.stopPropagation());
+      b?.addEventListener('click', e => { e.stopPropagation(); this.app.cmd(b.dataset.cmd || 'versus-round'); }); }
     // ✚ CLIPS: drag anywhere over the ruler or the tracks to mark a part (before clips get the click)
     this.scroll.addEventListener('pointerdown', e => {
       if (!this.marking || e.button !== 0 || e.target.closest('.part-tag, .part-h')) return;
@@ -2050,7 +2168,7 @@ export class Timeline {
     const sel = this.app.selection.clips;
     const mine = withGroups(this.doc, [c.id]);
     // ⌘ on a media clip's edge: retime (change its speed) rather than add to the selection
-    const retime = e.metaKey && target.classList.contains('edge') && c.type === 'media' && !c.locked && mediaById(this.doc, c.media)?.kind !== 'image';
+    const retime = e.metaKey && target.classList.contains('edge') && c.type === 'media' && !c.locked && mediaById(this.doc, c.media)?.kind !== 'image' && !this.doc.tracks.find(t => t.id === c.track)?.noSpeed;
     if ((e.shiftKey || e.metaKey) && !retime) {
       this.app.select(sel.includes(c.id) ? sel.filter(x => !mine.includes(x)) : [...new Set([...sel, ...mine])], null);
       return;
@@ -2146,7 +2264,10 @@ export class Timeline {
         const plan = ids.map(id => {
           const o = orig.get(id);
           const ti = Math.min(tracks.length - 1, Math.max(0, tracks.findIndex(t => t.id === o.track) + rowDelta));
-          return { id, start: Math.max(0, o.start + dt), track: tracks[ti].id, dur: o.duration };
+          // (1.21) a versus video's tracks are its own: its pieces stay on them (sliding in time only), nothing else goes on
+          const vs = doc.clips.find(x => x.id === id)?.versus, to = tracks[ti];
+          const track = vs || to.versus ? o.track : to.id;
+          return { id, start: Math.max(0, o.start + dt), track, dur: o.duration };
         });
         // a clip dragged partly over the next (or previous) clip on its track: allowed, it becomes a crossfade on
         // release. That works for a linked pair too (a recording's picture and its microphone, one clip per track):
@@ -2185,6 +2306,11 @@ export class Timeline {
         if (n) toast(`Crossfade added (${xf.toFixed(2)} s): the two clips blend, sound and picture. Drag them apart to remove it.`, 4000);
       }
       if (moved && made.length) toast(`On ${made.length === 1 ? 'a new track' : 'new tracks'} above, so it plays on top.`, 3500);
+      // (1.23) a versus piece trimmed: its length is kept, and after the intro everything follows (no gap, nothing run over)
+      if (moved && edge && !rollWith && c.versus) {
+        const sh = versusTrimmed(doc, c, edge, before[c.id], startsAll);
+        if (Math.abs(sh) > 0.05) toast(`Intro ${sh < 0 ? 'shortened' : 'lengthened'} to ${c.duration.toFixed(1)} s: the rounds, recordings and sounds after it moved ${sh < 0 ? 'up' : 'along'} with it. The animation fits the new length.`, 5000);
+      }
       if (moved) this.app.endChange();
     };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
@@ -2192,6 +2318,13 @@ export class Timeline {
 
   /** ⌘-drag a clip's edge: the clip plays faster (shorter) or slower (longer), the same source either way. */
   /** Clip gain badge: drag up for louder, down for quieter (⇧ for fine steps). */
+  /** (1.20) While the gain is dragged: the waveform grows or shrinks with it at once (redrawn exactly afterwards). */
+  _waveLive(clipEl, gain) {
+    for (const cv of clipEl?.querySelectorAll('canvas.wave') || []) {
+      const g0 = Number(cv.dataset.gain) || 1;
+      cv.style.transform = `scaleY(${Math.max(0, gain) / g0})`;
+    }
+  }
   _gainDrag(e, c, badge) {
     e.preventDefault(); e.stopPropagation();
     const y0 = e.clientY, v0 = c.audio?.volume ?? 1, db0 = v0 <= 0.0001 ? -60 : 20 * Math.log10(v0);
@@ -2204,6 +2337,7 @@ export class Timeline {
       const db = Math.max(-60, Math.min(12, db0 + dy * (ev.shiftKey ? 0.05 : 0.25)));
       c.audio = { ...(c.audio || {}), volume: db <= -59.9 ? 0 : 10 ** (db / 20) };
       label.textContent = (db <= -59.9 ? '−∞' : (db > 0.05 ? '+' : db < -0.05 ? '−' : '') + Math.abs(db).toFixed(1)) + ' dB';
+      this._waveLive(badge.closest('.clip'), c.audio.volume);
       this.app.changed({ light: true, noTimeline: true, keepInspector: true });
     };
     const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.style.cursor = ''; if (moved) this.app.endChange(); };

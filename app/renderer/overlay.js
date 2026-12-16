@@ -26,6 +26,7 @@ export class Overlay {
       // keyframed parameters get a keyframe at the playhead; others change the clip itself
       set: (k, v) => { if (a && ANIMATABLE.includes(k)) a.props = { ...a.props, [k]: v }; else setParam(c, 'props.' + k, local(), v, tol); },
       action: a,
+      media: c.type === 'media' ? mediaById(this.doc, c.media) : null,
     };
   }
 
@@ -348,9 +349,11 @@ export class Overlay {
     b.addEventListener('contextmenu', e => {
       e.preventDefault();
       const app = this.app;
-      const set = (fn) => { app.beginChange(); fn(); app.endChange({ keepInspector: true }); };
-      const fill = () => { // cover the frame
-        const sw = media?.width || 1920, sh = media?.height || 1080, cr = tgt.get('crop') || [0, 0, 0, 0];
+      // (1.12) with several pictures selected, each of these goes to all of them
+      const all = kind === 'media' || kind === 'text' || kind === 'element' || kind === 'shape' ? [tgt, ...app.groupOthers(c).map(o => this.target(o))] : [tgt];
+      const set = (fn) => { app.beginChange(); for (const t of all) fn(t); app.endChange({ keepInspector: true }); };
+      const fill = (t = tgt) => { // cover the frame
+        const mm = t === tgt ? media : t.media, sw = mm?.width || 1920, sh = mm?.height || 1080, cr = t.get('crop') || [0, 0, 0, 0];
         const cw = sw * (1 - cr[0] - cr[2]), ch = sh * (1 - cr[1] - cr[3]);
         return Math.max(W / cw, H / ch) / Math.min(W / cw, H / ch);
       };
@@ -358,14 +361,14 @@ export class Overlay {
       popMenu(e.clientX, e.clientY, [
         pip ? ['↩ Full frame (undo picture in picture)', () => app.pictureInPicture('off')] : null,
         pip ? null : undefined,
-        ['Centre', () => set(() => { tgt.set('x', 0.5); tgt.set('y', 0.5); })],
-        ['Fit the frame', () => set(() => { tgt.set('x', 0.5); tgt.set('y', 0.5); tgt.set('scale', 1); })],
-        media ? ['Fill the frame', () => set(() => { tgt.set('x', 0.5); tgt.set('y', 0.5); tgt.set('scale', fill()); })] : null,
+        ['Centre', () => set(t => { t.set('x', 0.5); t.set('y', 0.5); })],
+        ['Fit the frame', () => set(t => { t.set('x', 0.5); t.set('y', 0.5); t.set('scale', 1); })],
+        media ? ['Fill the frame', () => set(t => { if (t !== tgt && !t.media) return; t.set('x', 0.5); t.set('y', 0.5); t.set('scale', fill(t)); })] : null,
         null,
         media ? ['Crop… (hold ⌥ Option and drag a handle)', null] : null,
-        media ? ['Remove crop', () => set(() => { tgt.set('crop', [0, 0, 0, 0]); })] : null,
-        ['Reset rotation', () => set(() => { tgt.set('rotation', 0); })],
-        ['Reset opacity', () => set(() => { tgt.set('opacity', 1); })],
+        media ? ['Remove crop', () => set(t => { if (t === tgt || t.media) t.set('crop', [0, 0, 0, 0]); })] : null,
+        ['Reset rotation', () => set(t => { t.set('rotation', 0); })],
+        ['Reset opacity', () => set(t => { t.set('opacity', 1); })],
         null,
         ['🖼 Use this frame for the thumbnail…', () => app.cmd('thumb-from-frame')],
         null,
@@ -388,7 +391,7 @@ export class Overlay {
       this._lastDown = { h: handle, t: now };
       if (dbl && (handle === 'rot' || handle === 'anchor')) {
         this.app.beginChange();
-        if (handle === 'rot') tgt.set('rotation', 0); else { tgt.set('x', 0.5); tgt.set('y', 0.5); }
+        for (const t of [tgt, ...(kind === 'callout' ? [] : this.app.groupOthers(c).map(o => this.target(o)))]) { if (handle === 'rot') t.set('rotation', 0); else { t.set('x', 0.5); t.set('y', 0.5); } }
         this.app.endChange({ keepInspector: true }); this._lastDown = null; return;
       }
       if (handle === 'anchor') handle = null; // the centre dot moves the picture
@@ -399,6 +402,18 @@ export class Overlay {
       const cv = k => paramAt(c, 'callout.' + k, lt), setC = (k, v) => setParam(c, 'callout.' + k, lt, v, tol);
       const start = kind === 'callout' ? { x: cv('x'), y: cv('y'), w: cv('w'), h: cv('h') }
         : { x: tgt.get('x'), y: tgt.get('y'), scale: tgt.get('scale'), crop: [...(tgt.get('crop') || [0, 0, 0, 0])], rot: Number(tgt.get('rotation')) || 0 };
+      // (1.12) the other selected pictures go along: the same move, the same growth, the same turn (and, cropping
+      // pictures, the same crop), each from where it was
+      const group = kind === 'callout' ? [] : app.groupOthers(c).map(o => { const t = this.target(o); return { t, x: t.get('x'), y: t.get('y'), scale: t.get('scale') ?? 1, rot: Number(t.get('rotation')) || 0 }; });
+      const follow = () => {
+        if (!group.length) return;
+        const k = (Number(tgt.get('scale')) || start.scale) / (start.scale || 1), dx = tgt.get('x') - start.x, dy = tgt.get('y') - start.y, dr = (Number(tgt.get('rotation')) || 0) - start.rot;
+        for (const g of group) {
+          if (handle === 'rot') { g.t.set('rotation', ((g.rot + dr + 540) % 360) - 180); continue; }
+          g.t.set('scale', Math.max(0.03, g.scale * k)); g.t.set('x', g.x + dx); g.t.set('y', g.y + dy);
+          if (cropping && g.t.media) g.t.set('crop', [...tgt.get('crop')]);
+        }
+      };
       const bc = b.getBoundingClientRect(), ccx = bc.left + bc.width / 2, ccy = bc.top + bc.height / 2, a0 = Math.atan2(sy0 - ccy, sx0 - ccx);
       // snapping targets in screen pixels: the frame's edges and centre
       const SNAP = 7;
@@ -501,6 +516,7 @@ export class Overlay {
           tgt.set('x', start.x + (L - r.x) / W); tgt.set('y', start.y + (T - r.y) / H);
           b.style.left = L + 'px'; b.style.top = T + 'px';
         }
+        follow();
         showGuides(vx, hy);
         app.changed({ light: true, keepInspector: true });
       };
@@ -532,16 +548,39 @@ export class Overlay {
       const pad = el('div', { class: 'draw-pad annot', title: 'Draw · Esc or Done to finish' });
       const svgNS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(svgNS, 'svg');
       const doneBtn = el('button', { class: 'hw amber draw-done', text: 'Done' });
-      pad.append(svg, el('div', { class: 'draw-hint', text: 'Draw on the picture · Esc or Done to finish' }), doneBtn);
+      // (1.21) take marks off right here: the last one (⌘Z), or all of them
+      const undoBtn = el('button', { class: 'hw draw-undo', text: '↶ Undo mark', title: 'Take the last mark off (⌘Z)' });
+      const clearBtn = el('button', { class: 'hw draw-clear', text: 'Clear all', title: 'Take every mark in this drawing off' });
+      const bar = el('div', { class: 'draw-bar' }, undoBtn, clearBtn, doneBtn);
+      pad.append(svg, el('div', { class: 'draw-hint', text: 'Draw on the picture · ↶ Undo mark (⌘Z) or Clear all takes marks off · Esc or Done to finish' }), bar);
       this.root.append(pad);
       this.dragging = true;
-      const finish = () => { pad.remove(); this.dragging = false; window.removeEventListener('keydown', esc, true); app.renderAll(); this.update(); };
-      const esc = e => { if (e.key === 'Escape') { e.stopPropagation(); finish(); } };
+      const sync = () => { // the marks on the pad are only this session's; the picture shows the clip's own
+        const n = c.draw.strokes.length;
+        while (svg.childNodes.length > n) svg.lastChild.remove();
+        undoBtn.disabled = clearBtn.disabled = !n;
+        app.player.queueDraw(); app.inspector?.render();
+      };
+      const undo = () => { if (!c.draw.strokes.length) return; app.commit(() => { c.draw.strokes.pop(); }, { quiet: true }); sync(); };
+      const clear = () => { if (!c.draw.strokes.length) return; app.commit(() => { c.draw.strokes = []; }, { quiet: true }); sync(); };
+      const finish = () => {
+        pad.remove(); this.dragging = false; window.removeEventListener('keydown', esc, true);
+        // a drawing left with no marks isn't kept as an empty clip
+        if (!c.draw.strokes.length && app.doc.clips.includes(c)) { app.commit(d => { d.clips = d.clips.filter(x => x !== c); }, { quiet: true }); app.select([], null); }
+        app.renderAll(); this.update();
+      };
+      const esc = e => {
+        if (e.key === 'Escape') { e.stopPropagation(); finish(); }
+        else if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); e.stopPropagation(); undo(); }
+      };
       window.addEventListener('keydown', esc, true);
-      doneBtn.addEventListener('pointerdown', e => e.stopPropagation());
+      bar.addEventListener('pointerdown', e => e.stopPropagation());
       doneBtn.addEventListener('click', finish);
+      undoBtn.addEventListener('click', undo);
+      clearBtn.addEventListener('click', clear);
+      sync();
       pad.addEventListener('pointerdown', e => {
-        if (e.target === doneBtn) return;
+        if (bar.contains(e.target)) return;
         e.preventDefault(); pad.setPointerCapture(e.pointerId);
         const r = pad.getBoundingClientRect();
         const at = ev => [+((ev.clientX - r.left) / r.width).toFixed(4), +((ev.clientY - r.top) / r.height).toFixed(4)];
@@ -553,7 +592,8 @@ export class Overlay {
         const up = () => {
           pad.removeEventListener('pointermove', move); pad.removeEventListener('pointerup', up);
           if (pts.length > 1) app.commit(() => { c.draw.strokes.push({ color: c.draw.color, width: c.draw.width, pts }); }, { quiet: true });
-          app.player.queueDraw();
+          else line.remove();
+          sync();
         };
         pad.addEventListener('pointermove', move); pad.addEventListener('pointerup', up);
       });
@@ -686,6 +726,62 @@ export class Overlay {
         const up = () => {
           pad.removeEventListener('pointermove', move); pad.removeEventListener('pointerup', up); pad.removeEventListener('pointercancel', up); pad.removeEventListener('lostpointercapture', up);
           done(r && { cx: r.x0 + r.w / 2, cy: r.y0 + r.h / 2, w: r.w, h: r.h });
+        };
+        pad.addEventListener('pointermove', move); pad.addEventListener('pointerup', up); pad.addEventListener('pointercancel', up); pad.addEventListener('lostpointercapture', up);
+      });
+    });
+  }
+
+  /**
+   * (1.20) Lasso: draw round something on the preview (like Photoshop's lasso). done(points) in fractions of the
+   * canvas, or nothing when cancelled or too small.
+   */
+  pickLasso({ title, hint, extra = [], done: finish }) {
+    requestAnimationFrame(() => {
+      this.update();
+      const cr = this.canvas.getBoundingClientRect(), sr = this.root.parentElement.getBoundingClientRect();
+      Object.assign(this.root.style, { left: cr.left - sr.left + 'px', top: cr.top - sr.top + 'px', width: cr.width + 'px', height: cr.height + 'px' });
+      const W = cr.width, H = cr.height;
+      const NS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(NS, 'svg'), line = document.createElementNS(NS, 'polyline');
+      svg.append(line);
+      const bar = el('div', { class: 'dz-bar punch-bar' },
+        el('b', { class: 'dz-title', text: title }),
+        el('span', { class: 'zm-count', text: hint }), ...extra,
+        el('button', { class: 'dz-done', text: 'CANCEL', title: 'Esc', onclick: () => done(null) }));
+      const pad = el('div', { class: 'draw-pad punch-pad lasso-pad', title: `${hint} · Esc to cancel` }, svg);
+      for (const ev of ['pointerdown', 'click']) bar.addEventListener(ev, e => e.stopPropagation());
+      this._pickOff?.();
+      this.root.replaceChildren(pad, bar);
+      this.dragging = true;
+      let over = false;
+      const done = pts => {
+        if (over) return;
+        over = true; this._pickOff = null;
+        pad.remove(); bar.remove(); this.dragging = false;
+        window.removeEventListener('keydown', esc, true);
+        // too small to mean anything (a click, a slip)
+        const area = pts && pts.length >= 3 ? Math.abs(pts.reduce((a, p, i) => { const q = pts[(i + 1) % pts.length]; return a + (p[0] * W) * (q[1] * H) - (q[0] * W) * (p[1] * H); }, 0)) / 2 : 0;
+        if (area < 150) { this.update(); return; }
+        finish(pts);
+      };
+      this._pickOff = () => done(null);
+      const esc = e => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
+      window.addEventListener('keydown', esc, true);
+      pad.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        e.preventDefault(); pad.setPointerCapture(e.pointerId);
+        const at = ev => { const q = pad.getBoundingClientRect(); return [clamp((ev.clientX - q.left) / q.width, 0, 1), clamp((ev.clientY - q.top) / q.height, 0, 1)]; };
+        const pts = [at(e)];
+        const draw = () => line.setAttribute('points', pts.map(p => `${p[0] * W},${p[1] * H}`).join(' '));
+        const move = ev => {
+          const b = at(ev), a = pts[pts.length - 1];
+          if (Math.hypot((b[0] - a[0]) * W, (b[1] - a[1]) * H) < 3) return; // a point every few pixels
+          pts.push(b); draw();
+        };
+        const up = () => {
+          pad.removeEventListener('pointermove', move); pad.removeEventListener('pointerup', up); pad.removeEventListener('pointercancel', up); pad.removeEventListener('lostpointercapture', up);
+          done(pts);
         };
         pad.addEventListener('pointermove', move); pad.addEventListener('pointerup', up); pad.addEventListener('pointercancel', up); pad.addEventListener('lostpointercapture', up);
       });

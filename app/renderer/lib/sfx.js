@@ -17,6 +17,11 @@ export const SFX = {
   sparkle: { name: 'Sparkle', len: 1.2, hint: 'Magic, reveals' },
   tapestop: { name: 'Tape stop', len: 1.1, hint: 'A tape or record slowing to a halt' },
   scratch: { name: 'Record scratch', len: 0.7, hint: 'Wait, what?' },
+  // (1.22) heavy ones, for fights and reveals: bass you feel, not a tinny click
+  punch: { name: 'Heavy punch', len: 1.1, hint: 'A body blow: sub thump, chest hit, a short crack' },
+  slam: { name: 'Big slam', len: 2.4, hint: 'Something huge lands: punch plus a long sub rumble' },
+  swooshlow: { name: 'Low swoosh', len: 0.8, hint: 'A soft, deep air move (not hissy)' },
+  crowd: { name: 'Crowd cheer', len: 3.2, hint: 'An arena roaring and clapping (1.23)' },
 };
 
 function noise(seed) { let s = seed >>> 0 || 1; return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return ((s >>> 0) / 4294967295) * 2 - 1; }; }
@@ -57,6 +62,57 @@ export function makeSfx(id, rate = 48000) {
         const body = Math.sin(2 * Math.PI * f * t) * env(t, 0.003, deep ? 0.7 : 0.25);
         const crack = rn() * env(t, 0.001, deep ? 0.05 : 0.08) * (deep ? 0.3 : 0.8);
         L[i] = Math.tanh((body + crack) * 2.2) * 0.9; R[i] = L[i];
+      }
+      break;
+    }
+    case 'punch': case 'slam': {
+      // sub thump (pitch falling from 130 to 42 Hz), a chest hit (180→90 Hz), a short low-passed crack; slam adds a long rumble
+      const big = id === 'slam', crack = new Float32Array(n);
+      for (let i = 0; i < n; i++) crack[i] = rn() * env(T(i), 0.0008, 0.018);
+      filt(crack, rate, () => 2600);
+      let p1 = 0, p2 = 0, p3 = 0;
+      for (let i = 0; i < n; i++) {
+        const t = T(i);
+        p1 += (2 * Math.PI * (42 + 88 * Math.exp(-t * 22))) / rate;
+        p2 += (2 * Math.PI * (110 + 140 * Math.exp(-t * 26))) / rate;
+        p3 += (2 * Math.PI * (33 + 12 * Math.exp(-t * 3))) / rate;
+        const sub = Math.sin(p1) * env(t, 0.002, big ? 0.42 : 0.3);
+        const chest = Math.sin(p2) * env(t, 0.001, 0.11) * 1.1; // (the punch small speakers can play)
+        const rumble = big ? Math.sin(p3) * env(t, 0.04, 0.9) * 0.55 : 0;
+        L[i] = Math.tanh((sub * 1.0 + chest + crack[i] * 1.4 + rumble) * 2.4) * 0.95;
+      }
+      if (big) { const r = new Float32Array(n); for (let i = 0; i < n; i++) r[i] = rn() * env(T(i), 0.01, 0.5) * 0.25; filt(r, rate, () => 180); for (let i = 0; i < n; i++) L[i] += r[i]; }
+      for (let i = 0; i < n; i++) R[i] = L[i];
+      break;
+    }
+    case 'swooshlow': {
+      const len = def.len, peak = len * 0.5;
+      for (let i = 0; i < n; i++) L[i] = rn();
+      filt(L, rate, t => 140 + 1100 * Math.exp(-(((t - peak) / (len * 0.22)) ** 2)));
+      filt(L, rate, () => 1400);
+      for (let i = 0; i < n; i++) { const t = T(i), e = Math.exp(-(((t - peak) / (len * 0.3)) ** 2)) * 2.2, pan = (t / len) * 2 - 1; const v = L[i] * e; L[i] = v * (1 - pan * 0.4); R[i] = v * (1 + pan * 0.4); }
+      break;
+    }
+    case 'crowd': {
+      // (1.23) an arena: a roar (many voices: band-limited noise, swelling, with a slow wobble) and claps scattered
+      // through it, each side its own, so it's wide
+      const len = def.len, rn2 = noise(4242);
+      const sw = t => Math.min(1, t / 0.35) * Math.exp(-Math.max(0, t - 1.1) * 1.1);
+      const roar = (out, r) => {
+        for (let i = 0; i < n; i++) out[i] = r();
+        filt(out, rate, () => 1500); filt(out, rate, () => 260, true);
+        for (let i = 0; i < n; i++) { const t = T(i); out[i] *= sw(t) * (0.8 + 0.2 * Math.sin(2 * Math.PI * (3.1 + (r() * 0.2)) * t)) * 1.7; }
+      };
+      roar(L, rn); roar(R, rn2);
+      for (const [out, r] of [[L, rn], [R, rn2]]) {
+        const clap = new Float32Array(Math.round(rate * 0.03));
+        for (let k = 0; k < 150; k++) {
+          const at = Math.abs(r()) * len * 0.85, g = sw(at) * (0.25 + Math.abs(r()) * 0.35);
+          for (let j = 0; j < clap.length; j++) clap[j] = r() * Math.exp(-j / (rate * 0.006));
+          filt(clap, rate, () => 2600); filt(clap, rate, () => 700, true);
+          const i0 = Math.round(at * rate);
+          for (let j = 0; j < clap.length && i0 + j < n; j++) out[i0 + j] += clap[j] * g * 2.2;
+        }
       }
       break;
     }

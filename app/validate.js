@@ -48,16 +48,26 @@ function paths(input) {
   return out;
 }
 
-const ROLES = ['screen', 'camera', 'mic', 'system'];
+const ROLES = ['screen', 'screen2', 'camera', 'mic', 'system']; // (screen2: a second window, recorded beside the first)
 function recTracks(input) {
-  if (!Array.isArray(input) || !input.length || input.length > 4) throw new Error('Bad tracks');
+  if (!Array.isArray(input) || !input.length || input.length > 6) throw new Error('Bad tracks'); // (two windows, camera, mic, the Mac's sound)
   const seen = new Set();
   return input.map(t => {
     if (!isPlainObject(t)) throw new Error('Bad track');
     const role = own(t, 'role'), format = own(t, 'format');
     if (!ROLES.includes(role) || seen.has(role)) throw new Error('Bad track role');
     seen.add(role);
+    // native (1.12): the screen recorded by reel-capture (macOS's own recorder), written by the helper itself
+    if (format === 'native') {
+      if (role !== 'screen' && role !== 'screen2') throw new Error('Bad track format'); // (1.23: both windows of a two-window take too)
+      const fps = own(t, 'fps'), codec = own(t, 'codec'), max = own(t, 'max');
+      if (!Number.isInteger(fps) || fps < 1 || fps > 120) throw new Error('Bad fps');
+      if (codec !== 'h264' && codec !== 'hevc') throw new Error('Bad codec');
+      if (!Array.isArray(max) || max.length !== 2 || !max.every(v => Number.isInteger(v) && v >= 320 && v <= 16384)) throw new Error('Bad size');
+      return { role, format, fps, codec, max, cursor: own(t, 'cursor') !== false };
+    }
     if (format !== 'mp4' && format !== 'wav') throw new Error('Bad track format');
+    if (role === 'screen2' && format !== 'mp4' && format !== 'native') throw new Error('Bad track format');
     if (format === 'wav') {
       const sampleRate = own(t, 'sampleRate'), channels = own(t, 'channels');
       if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000) throw new Error('Bad rate');

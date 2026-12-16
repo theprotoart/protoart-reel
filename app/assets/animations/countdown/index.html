@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Countdown 3 · 2 · 1</title>
+<meta name="description" content="3, 2, 1 with a ring sweeping round each number, then your word.">
+<meta name="reel-order" content="6">
+<script type="application/json" id="reel-fields">{
+  "go": { "label": "Last word", "value": "GO!" },
+  "color": { "label": "Colour", "type": "color", "value": "#ffb02a" }
+}</script>
+<style>
+  html, body { margin: 0; background: transparent; }
+  #stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; font-family: "Avenir Next", "Helvetica Neue", system-ui, sans-serif; }
+  .n { position: absolute; left: 0; right: 0; top: 340px; text-align: center; color: #fff; font-size: 300px; font-weight: 900; line-height: 400px; opacity: 0;
+    text-shadow: 0 12px 50px rgba(0,0,0,.6); animation: num 1s both; }
+  .n:nth-of-type(2) { animation-delay: 1s; } .n:nth-of-type(3) { animation-delay: 2s; }
+  .n.go { color: var(--color); font-size: 240px; animation: go 0.8s 3s cubic-bezier(.2, 1.5, .4, 1) both; }
+  svg { position: absolute; left: 760px; top: 340px; transform: rotate(-90deg); }
+  circle { fill: none; stroke: var(--color); stroke-width: 18; stroke-linecap: round; stroke-dasharray: 1194; stroke-dashoffset: 1194; animation: sweep 1s linear 3; }
+  @keyframes num { 0% { opacity: 0; transform: scale(1.6); } 15% { opacity: 1; transform: scale(1); } 85% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(0.6); } }
+  @keyframes go { from { opacity: 0; transform: scale(0.2); } to { opacity: 1; transform: scale(1); } }
+  @keyframes sweep { to { stroke-dashoffset: 0; } }
+</style></head>
+<body><div id="stage" data-composition-id="Countdown" data-width="1920" data-height="1080">
+  <svg width="400" height="400"><circle cx="200" cy="200" r="190"/></svg>
+  <div class="n">3</div><div class="n">2</div><div class="n">1</div>
+  <div class="n go" data-field="go">GO!</div>
+</div></body></html>

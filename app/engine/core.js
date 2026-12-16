@@ -7,8 +7,6 @@ const fs = require('fs');
 const path = require('path');
 
 const BIN = path.join(__dirname, '..', 'bin', 'reel-core');
-const COEFS = 12;
-const MAX_SAMPLES = 16000 * 60 * 60 * 4; // four hours of 16 kHz sound per job
 
 let binPath = BIN;
 /** For tests: run a helper built somewhere else. */
@@ -18,30 +16,6 @@ function binary() { return binPath; }
 function available() { try { fs.accessSync(binPath, fs.constants.X_OK); return true; } catch { return false; } }
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
-
-/** A umfind job from a stored model ({ words: [{ word, prints }], nots, threshold }) and 16 kHz samples. */
-function encodeUmFind(model, samples) {
-  if (!model || !finite(model.threshold) || !(model.threshold > 0) || !Array.isArray(model.words)) throw new Error('No ums learned yet');
-  if (!(samples instanceof Float32Array) || samples.length > MAX_SAMPLES) throw new Error('Bad sound');
-  const parts = [Buffer.from('RCORE1\numfind\n')];
-  const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); parts.push(b); };
-  const print = p => {
-    const rows = (Array.isArray(p) ? p : []).filter(f => f && f.length >= COEFS).slice(0, 2000);
-    u32(rows.length);
-    const b = Buffer.alloc(rows.length * COEFS * 4);
-    rows.forEach((f, i) => { for (let k = 0; k < COEFS; k++) { const v = Number(f[k]); b.writeFloatLE(Number.isFinite(v) ? v : 0, (i * COEFS + k) * 4); } });
-    parts.push(b);
-  };
-  const prints = list => { const l = (Array.isArray(list) ? list : []).slice(0, 500); u32(l.length); l.forEach(print); };
-  const t = Buffer.alloc(8); t.writeDoubleLE(model.threshold); parts.push(t);
-  const words = model.words.filter(w => w && typeof w.word === 'string').slice(0, 20);
-  u32(words.length);
-  for (const w of words) { const name = Buffer.from(w.word.slice(0, 20), 'utf8'); u32(name.length); parts.push(name); prints(w.prints); }
-  prints(model.nots);
-  u32(samples.length);
-  parts.push(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength));
-  return Buffer.concat(parts);
-}
 
 /** Runs one job; resolves with the parsed answer or rejects with a plain reason. Lines {"progress": f} on the
  * way go to onProgress; the last other line is the answer. */
@@ -77,13 +51,6 @@ function run(job, { timeout = 120000, maxOut = 8e6, onProgress = null, signal = 
     // a job is a Buffer, or (a streamed one) a function that writes it to the helper's stdin and ends it
     if (typeof job === 'function') job(proc.stdin, e => finish(e)); else proc.stdin.end(job);
   });
-}
-
-/** Your ums in 16 kHz samples, found by the Rust helper: [{ t, end, word, d, sure }]. */
-async function umFind(model, samples) {
-  const m = await run(encodeUmFind(model, samples));
-  return (m.hits || []).filter(h => finite(h.t) && finite(h.end) && typeof h.word === 'string')
-    .map(h => ({ t: h.t, end: h.end, word: h.word, d: h.d, sure: !!h.sure }));
 }
 
 /**
@@ -180,6 +147,10 @@ async function mix(job, out, onProgress) {
       for (const [t, s] of m.pts) { f64(+t); f64(+s); }
     }
   }
+  if (job.pitch) { // pitch (reel-core 1.18; needs the time-map section first): one entry per stretched clip
+    if (!job.maps || job.pitch.length !== job.stretch.clips.length) throw new Error('Bad pitch');
+    for (const p of job.pitch) { f64(+p.semis || 0); u8(p.tape ? 1 : 0); f64(+p.dur); }
+  }
   return run(Buffer.concat(parts), { timeout: 4 * 3600000, onProgress });
 }
 
@@ -215,4 +186,4 @@ async function watch(opts, frames, { onProgress = null, signal = null, timeout =
 
 async function version() { try { return (await run(Buffer.from('RCORE1\nversion\n'), { timeout: 5000 })).version; } catch { return null; } }
 
-module.exports = { binary, available, umFind, analyze, mix, mp4Info, version, encodeUmFind, run, useBinary, watch, watchHead };
+module.exports = { binary, available, analyze, mix, mp4Info, version, run, useBinary, watch, watchHead };

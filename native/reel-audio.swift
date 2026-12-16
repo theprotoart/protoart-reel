@@ -64,7 +64,8 @@ func isReel(_ pid: pid_t, _ bundle: String) -> Bool {
 }
 
 func audioProcesses() -> [AudioProc] {
-    getArray(system, kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, AudioObjectID.self).map { o in
+    guard #available(macOS 14.2, *) else { return [] } // (one app's sound: macOS 14.2 and on)
+    return getArray(system, kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, AudioObjectID.self).map { o in
         AudioProc(object: o, pid: getValue(o, kAudioProcessPropertyPID, pid_t(-1)), bundle: getString(o, kAudioProcessPropertyBundleID) ?? "",
                   active: getValue(o, kAudioProcessPropertyIsRunningOutput, UInt32(0)) != 0)
     }.filter { $0.pid > 0 && !isReel($0.pid, $0.bundle) }
@@ -224,6 +225,7 @@ final class TapRoute {
     init(key: String, processes: [AudioObjectID], mixer: Bool) { self.key = key; self.processes = processes; self.pass = mixer }
 
     func start(outputUID: String, record path: String?) throws {
+        guard #available(macOS 14.2, *) else { throw NSError(domain: "tap", code: -1, userInfo: [NSLocalizedDescriptionKey: "Recording or mixing one app’s sound needs macOS 14.2 or newer."]) }
         let desc = CATapDescription(stereoMixdownOfProcesses: processes)
         desc.name = "ProtoArt Reel \(key)"
         desc.isPrivate = true
@@ -318,7 +320,7 @@ final class TapRoute {
         if let procID, aggID != kAudioObjectUnknown { AudioDeviceStop(aggID, procID); AudioDeviceDestroyIOProcID(aggID, procID) }
         procID = nil
         if aggID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggID); aggID = AudioObjectID(kAudioObjectUnknown) }
-        if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID); tapID = AudioObjectID(kAudioObjectUnknown) }
+        if tapID != kAudioObjectUnknown { if #available(macOS 14.2, *) { AudioHardwareDestroyProcessTap(tapID) }; tapID = AudioObjectID(kAudioObjectUnknown) }
         if let file { ExtAudioFileDispose(file) }
         file = nil
     }
@@ -562,11 +564,97 @@ func conformVideo(src: String, dst: String, id: Any?, proxy: Bool = false) {
         switch ex.status {
         case .completed: send(["type": "conformed", "id": id ?? NSNull(), "dst": dst])
         case .cancelled: conformFail("Cancelled", id)
-        default: conformFail("Couldn't convert this video: \(ex.error?.localizedDescription ?? "unknown error").", id)
+        // (1.16) a damaged recording: the export above stops at the first frame macOS can't decode; a preview copy is
+        // then rescued frame by frame instead, past the damaged moments (or a passing "Cannot Decode" while another
+        // app had the video decoder)
+        default:
+            if proxy { DispatchQueue.global(qos: .userInitiated).async { salvageVideo(src: src, dst: dst, id: id, why: ex.error?.localizedDescription ?? "") } }
+            else { conformFail("Couldn't convert this video: \(ex.error?.localizedDescription ?? "unknown error").", id) }
         }
     }
 }
 var conformJobs: [String: AVAssetExportSession] = [:]
+
+/// A preview copy of a damaged recording (1.16): every frame macOS can read, at their own times, in a small H.264
+/// file. Where reading fails, it starts again just past that point (a quarter second, then further each time it fails
+/// again without a frame), so the damaged moments are skipped and the preview holds the frame before them. Says how
+/// much was skipped. Only for upright pictures (a turned phone video is left to the export above).
+func salvageVideo(src: String, dst: String, id: Any?, why: String) {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: src))
+    guard let track = asset.tracks(withMediaType: .video).first else { return conformFail("macOS can't find a picture in this video.", id) }
+    if !track.preferredTransform.isIdentity { return conformFail("Couldn't make a copy of this video: \(why)", id) }
+    let total = max(0.001, CMTimeGetSeconds(asset.duration))
+    let nat = track.naturalSize
+    let sw = max(1, abs(nat.width)), sh = max(1, abs(nat.height))
+    let k = min(1, 1280 / max(sw, sh), 720 / min(sw, sh))
+    let ow = max(64, Int(sw * k) & ~1), oh = max(64, Int(sh * k) & ~1)
+    do {
+        try? FileManager.default.removeItem(atPath: dst)
+        let writer = try AVAssetWriter(outputURL: URL(fileURLWithPath: dst), fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: ow, AVVideoHeightKey: oh,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 4_000_000, AVVideoMaxKeyFrameIntervalKey: 30]])
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: ow, kCVPixelBufferHeightKey as String: oh])
+        writer.add(input)
+        guard writer.startWriting() else { return conformFail(writer.error?.localizedDescription ?? "Couldn't start the copy", id) }
+        writer.startSession(atSourceTime: .zero)
+        let ci = CIContext(options: [.cacheIntermediates: false])
+        var last = -1.0, from = 0.0, frames = 0, skipped = 0.0, holes = 0, misses = 0, tries = 0
+        var step = 0.25
+        while from < total && tries < 400 {
+            tries += 1
+            let reader = try AVAssetReader(asset: asset)
+            reader.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600), end: asset.duration)
+            let out = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            out.alwaysCopiesSampleData = false
+            if reader.canAdd(out) { reader.add(out) }
+            var got = 0
+            if reader.startReading() {
+                while true {
+                    let more: Bool = autoreleasepool {
+                        guard let sb = out.copyNextSampleBuffer() else { return false }
+                        let pts = CMSampleBufferGetPresentationTimeStamp(sb)
+                        let t = CMTimeGetSeconds(pts)
+                        guard t > last + 1e-6, let pb = CMSampleBufferGetImageBuffer(sb), let pool = adaptor.pixelBufferPool else { return true }
+                        var ob: CVPixelBuffer?
+                        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &ob)
+                        guard let buf = ob else { return true }
+                        let img = CIImage(cvPixelBuffer: pb)
+                        let e = img.extent
+                        ci.render(img.transformed(by: CGAffineTransform(scaleX: CGFloat(ow) / max(1, e.width), y: CGFloat(oh) / max(1, e.height))), to: buf)
+                        while !input.isReadyForMoreMediaData { usleep(2000) }
+                        if adaptor.append(buf, withPresentationTime: pts) { last = t; frames += 1; got += 1 }
+                        if frames % 30 == 0 { conformProgress(id, min(1, t / total)) }
+                        return true
+                    }
+                    if !more { break }
+                }
+            }
+            if reader.status == .completed { break }
+            reader.cancelReading()
+            // it stopped on a damaged frame: on from just past it (further each time nothing more could be read)
+            if got > 0 { step = 0.25; misses = 0 } else { misses += 1; step = min(8, step * 2) }
+            let at = max(from, last)
+            let next = at + step
+            skipped += next - max(at, from)
+            holes += got > 0 || misses == 1 ? 1 : 0
+            from = next
+        }
+        input.markAsFinished()
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        done.wait()
+        if frames == 0 || writer.status != .completed {
+            try? FileManager.default.removeItem(atPath: dst)
+            return conformFail(frames == 0 ? "macOS can't read any of this video's picture: the file is too damaged to rescue." : (writer.error?.localizedDescription ?? "Couldn't finish the copy"), id)
+        }
+        send(["type": "conformed", "id": id ?? NSNull(), "dst": dst, "rescued": true, "skipped": min(skipped, total), "holes": holes, "frames": frames])
+    } catch {
+        conformFail("Couldn't rescue this video: \(error.localizedDescription)", id)
+    }
+}
 
 func matteFail(_ msg: String, _ id: Any?) { var o: [String: Any] = ["type": "error", "fatal": true, "msg": msg]; if let id { o["id"] = id }; send(o) }
 
@@ -625,6 +713,173 @@ func runMatte(src: String, dst: String, quality: String, id: Any?) {
         send(["type": "matteDone", "id": id ?? NSNull(), "frames": n, "width": ow, "height": oh])
     } catch {
         matteFail(error.localizedDescription, id)
+    }
+}
+
+/// (1.20) Who's in the picture and when the shot changes, for Make Vertical: `fps` times a second between `from` and
+/// `to` (seconds of the file), each face (its box, from the top left, as fractions of the picture, and how open its
+/// mouth is: what tells the one speaking) and how different the picture is from the moment before (a cut when
+/// large). On this Mac (Vision), nothing uploaded.
+func runFaces(src: String, from: Double, to: Double, fps: Double, id: Any?) {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: src))
+    guard let track = asset.tracks(withMediaType: .video).first else { return matteFail("That clip has no picture.", id) }
+    do {
+        let reader = try AVAssetReader(asset: asset)
+        let total = CMTimeGetSeconds(asset.duration)
+        let a = max(0, min(from, total)), b = to > a ? min(to, total) : total
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: a, preferredTimescale: 600), end: CMTime(seconds: b, preferredTimescale: 600))
+        let out = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        out.alwaysCopiesSampleData = false
+        reader.add(out)
+        guard reader.startReading() else { return matteFail(reader.error?.localizedDescription ?? "Couldn’t read the clip", id) }
+        let every = 1.0 / max(1, min(15, fps))
+        let ci = CIContext(options: [.cacheIntermediates: false])
+        let gray = CGColorSpaceCreateDeviceGray()
+        let TW = 32, TH = 18
+        var prev: [UInt8]? = nil
+        var next = a
+        var samples: [[String: Any]] = []
+        while let sb = out.copyNextSampleBuffer() {
+            let t = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb))
+            guard t + 1e-3 >= next, let pb = CMSampleBufferGetImageBuffer(sb) else { continue }
+            next = t + every
+            autoreleasepool {
+                // how much the picture changed: a tiny grey copy, compared with the last one
+                var thumb = [UInt8](repeating: 0, count: TW * TH)
+                let img = CIImage(cvPixelBuffer: pb)
+                let sx = CGFloat(TW) / max(1, img.extent.width), sy = CGFloat(TH) / max(1, img.extent.height)
+                ci.render(img.transformed(by: CGAffineTransform(scaleX: sx, y: sy)), toBitmap: &thumb, rowBytes: TW, bounds: CGRect(x: 0, y: 0, width: TW, height: TH), format: .L8, colorSpace: gray)
+                var diff = 0.0
+                if let p = prev { var s = 0; for i in 0..<(TW * TH) { s += abs(Int(thumb[i]) - Int(p[i])) }; diff = Double(s) / Double(TW * TH * 255) }
+                prev = thumb
+                // the faces, and how open each mouth is (inner lips' height over the face's)
+                var faces: [[Double]] = []
+                let req = VNDetectFaceLandmarksRequest()
+                if (try? VNImageRequestHandler(cvPixelBuffer: pb, options: [:]).perform([req])) != nil {
+                    for f in (req.results ?? []).prefix(8) {
+                        let bb = f.boundingBox
+                        var mouth = 0.0
+                        if let lips = f.landmarks?.innerLips ?? f.landmarks?.outerLips {
+                            let ys = lips.normalizedPoints.map { Double($0.y) }
+                            if let lo = ys.min(), let hi = ys.max() { mouth = hi - lo }
+                        }
+                        faces.append([Double(bb.minX), Double(1 - bb.maxY), Double(bb.width), Double(bb.height), mouth])
+                    }
+                }
+                samples.append(["t": t, "d": diff, "f": faces])
+            }
+            if samples.count % 20 == 0 { send(["type": "facesProgress", "progress": true, "job": id ?? NSNull(), "value": min(1, (t - a) / max(0.001, b - a))]) }
+        }
+        if reader.status == .failed { return matteFail(reader.error?.localizedDescription ?? "Couldn’t read the clip", id) }
+        send(["type": "facesDone", "id": id ?? NSNull(), "samples": samples])
+    } catch {
+        matteFail(error.localizedDescription, id)
+    }
+}
+
+/// (1.19) A still picture's subject cut out of its background (Vision's "lift subject", macOS 14+): the same size
+/// picture as a PNG, transparent where the background was. Nothing leaves this Mac.
+/// (1.20) Refined like Photoshop's selection tools: `box` (an object picked by dragging a box round it: only the
+/// subjects found inside it are kept), `grow` (px: + spreads the edge out, − pinches it in), `keep` and `remove`
+/// (lasso shapes, in fractions of the picture from its top left: always kept, always taken out).
+struct CutoutOpts { var box: CGRect? = nil; var grow: Double = 0; var keep: [[CGPoint]] = []; var remove: [[CGPoint]] = [] }
+
+func cutoutPolys(_ any: Any?) -> [[CGPoint]] {
+    guard let arr = any as? [Any] else { return [] }
+    var out: [[CGPoint]] = []
+    for p in arr.prefix(32) {
+        guard let pts = p as? [Any] else { continue }
+        var poly: [CGPoint] = []
+        for q in pts.prefix(4000) {
+            guard let xy = q as? [Any], xy.count == 2, let x = (xy[0] as? NSNumber)?.doubleValue, let y = (xy[1] as? NSNumber)?.doubleValue, x.isFinite, y.isFinite else { continue }
+            poly.append(CGPoint(x: min(max(x, -0.5), 1.5), y: min(max(y, -0.5), 1.5)))
+        }
+        if poly.count >= 3 { out.append(poly) }
+    }
+    return out
+}
+
+/// Shapes drawn into a grey picture W × H: `on` inside them, `off` everywhere else.
+func cutoutShapes(_ polys: [[CGPoint]], _ W: Int, _ H: Int, on: CGFloat, off: CGFloat) -> CIImage? {
+    guard let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+    ctx.setShouldAntialias(true)
+    ctx.setFillColor(gray: off, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
+    ctx.setFillColor(gray: on, alpha: 1)
+    for poly in polys {
+        ctx.beginPath()
+        for (i, p) in poly.enumerated() {
+            let q = CGPoint(x: p.x * CGFloat(W), y: (1 - p.y) * CGFloat(H)) // (the picture's bottom left is 0, 0 here)
+            if i == 0 { ctx.move(to: q) } else { ctx.addLine(to: q) }
+        }
+        ctx.closePath()
+        ctx.fillPath()
+    }
+    guard let cg = ctx.makeImage() else { return nil }
+    return CIImage(cgImage: cg)
+}
+
+func runCutout(src: String, dst: String, opts: CutoutOpts, id: Any?) {
+    guard #available(macOS 14.0, *) else { return matteFail("Cutting out the subject needs macOS 14 or newer. Try Colour key and pick the background.", id) }
+    guard let img = CIImage(contentsOf: URL(fileURLWithPath: src), options: [.applyOrientationProperty: true]) else { return matteFail("Couldn’t read that picture.", id) }
+    let ext = img.extent
+    let W = Int(ext.width.rounded()), H = Int(ext.height.rounded())
+    if W < 2 || H < 2 { return matteFail("Couldn’t read that picture.", id) }
+    let req = VNGenerateForegroundInstanceMaskRequest()
+    let handler = VNImageRequestHandler(ciImage: img, options: [:])
+    do {
+        try handler.perform([req])
+        guard let res = req.results?.first, !res.allInstances.isEmpty else {
+            return matteFail("Couldn’t find a subject to cut out in this picture. Try Colour key and pick the background.", id)
+        }
+        // which subjects: all of them, or the ones inside the box picked
+        var which = res.allInstances
+        if let box = opts.box {
+            let lab = res.instanceMask
+            CVPixelBufferLockBaseAddress(lab, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(lab, .readOnly) }
+            let lw = CVPixelBufferGetWidth(lab), lh = CVPixelBufferGetHeight(lab), bpr = CVPixelBufferGetBytesPerRow(lab)
+            guard let base = CVPixelBufferGetBaseAddress(lab) else { return matteFail("Couldn’t read the subjects found.", id) }
+            let px = base.assumingMemoryBound(to: UInt8.self)
+            let x0 = max(0, Int(box.minX * CGFloat(lw))), x1 = min(lw, Int((box.maxX * CGFloat(lw)).rounded(.up)))
+            let y0 = max(0, Int(box.minY * CGFloat(lh))), y1 = min(lh, Int((box.maxY * CGFloat(lh)).rounded(.up)))
+            var counts = [Int: Int]()
+            if x1 > x0 && y1 > y0 {
+                for y in y0..<y1 { for x in x0..<x1 { let l = Int(px[y * bpr + x]); if l != 0 { counts[l, default: 0] += 1 } } }
+            }
+            let area = max(1, (x1 - x0) * (y1 - y0))
+            let picked = IndexSet(counts.filter { Double($0.value) >= Double(area) * 0.02 }.map { $0.key }).intersection(res.allInstances)
+            if picked.isEmpty { return matteFail("Nothing was found inside that box. Drag it round the whole object.", id) }
+            which = picked
+        }
+        let mpb = try res.generateScaledMaskForImage(forInstances: which, from: handler)
+        var mask = CIImage(cvPixelBuffer: mpb)
+        let me = mask.extent
+        if me.width > 0 && me.height > 0 && (me.width != ext.width || me.height != ext.height || me.origin != ext.origin) {
+            mask = mask.transformed(by: CGAffineTransform(translationX: -me.minX, y: -me.minY))
+                .transformed(by: CGAffineTransform(scaleX: ext.width / me.width, y: ext.height / me.height))
+                .transformed(by: CGAffineTransform(translationX: ext.minX, y: ext.minY))
+        }
+        // pinch in or spread out the edge
+        let grow = max(-60, min(60, opts.grow))
+        if grow >= 0.5 { mask = mask.clampedToExtent().applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": grow]).cropped(to: ext) }
+        else if grow <= -0.5 { mask = mask.clampedToExtent().applyingFilter("CIMorphologyMinimum", parameters: ["inputRadius": -grow]).cropped(to: ext) }
+        // the lasso: kept, then taken out
+        let place = CGAffineTransform(translationX: ext.minX, y: ext.minY)
+        if !opts.keep.isEmpty, let k = cutoutShapes(opts.keep, W, H, on: 1, off: 0)?.transformed(by: place) {
+            mask = k.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: mask]).cropped(to: ext)
+        }
+        if !opts.remove.isEmpty, let r = cutoutShapes(opts.remove, W, H, on: 0, off: 1)?.transformed(by: place) {
+            mask = r.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: mask]).cropped(to: ext)
+        }
+        let clear = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0)).cropped(to: ext)
+        let out = img.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: clear, kCIInputMaskImageKey: mask]).cropped(to: ext)
+        try? FileManager.default.removeItem(atPath: dst)
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB) else { return matteFail("Couldn’t write the picture.", id) }
+        try CIContext(options: [.cacheIntermediates: false]).writePNGRepresentation(of: out, to: URL(fileURLWithPath: dst), format: .RGBA8, colorSpace: cs, options: [:])
+        send(["type": "cutoutDone", "id": id ?? NSNull(), "width": W, "height": H, "subjects": which.count])
+    } catch {
+        matteFail("Couldn’t cut out the subject: \(error.localizedDescription)", id)
     }
 }
 
@@ -687,6 +942,23 @@ func handle(_ m: [String: Any]) {
         guard let src = m["src"] as? String, let dst = m["dst"] as? String, src.hasPrefix("/"), dst.hasPrefix("/"), dst.hasSuffix(".mp4") else { return matteFail("matte: bad request", id) }
         let q = (m["quality"] as? String) ?? "balanced"
         DispatchQueue.global(qos: .userInitiated).async { runMatte(src: src, dst: dst, quality: q, id: id) }
+    case "faces":
+        guard let src = m["src"] as? String, src.hasPrefix("/") else { return matteFail("faces: bad request", id) }
+        let from = (m["from"] as? NSNumber)?.doubleValue ?? 0, to = (m["to"] as? NSNumber)?.doubleValue ?? 0, fps = (m["fps"] as? NSNumber)?.doubleValue ?? 5
+        DispatchQueue.global(qos: .userInitiated).async { runFaces(src: src, from: from.isFinite ? from : 0, to: to.isFinite ? to : 0, fps: fps.isFinite ? fps : 5, id: id) }
+    case "cutout":
+        guard let src = m["src"] as? String, let dst = m["dst"] as? String, src.hasPrefix("/"), dst.hasPrefix("/"), dst.hasSuffix(".png") else { return matteFail("cutout: bad request", id) }
+        var o = CutoutOpts()
+        if let b = m["box"] as? [Any], b.count == 4 {
+            let v = b.compactMap { ($0 as? NSNumber)?.doubleValue }
+            if v.count == 4, v.allSatisfy({ $0.isFinite }), v[2] > v[0], v[3] > v[1] {
+                o.box = CGRect(x: max(0, v[0]), y: max(0, v[1]), width: min(1, v[2]) - max(0, v[0]), height: min(1, v[3]) - max(0, v[1]))
+            }
+        }
+        if let g = (m["grow"] as? NSNumber)?.doubleValue, g.isFinite { o.grow = g }
+        o.keep = cutoutPolys(m["keep"]); o.remove = cutoutPolys(m["remove"])
+        let opts = o
+        DispatchQueue.global(qos: .userInitiated).async { runCutout(src: src, dst: dst, opts: opts, id: id) }
     case "conform":
         guard let src = m["src"] as? String, let dst = m["dst"] as? String, let kind = m["kind"] as? String, src.hasPrefix("/"), dst.hasPrefix("/") else { return conformFail("conform: bad request", id) }
         DispatchQueue.global(qos: .userInitiated).async {

@@ -3,6 +3,7 @@ node_modules/
 
 # build output (publish DMGs as GitHub Release assets, not in the repo)
 dist/
+app/bin/
 *.app/
 *.dmg
 *.dmg.sha256
@@ -11,6 +12,7 @@ dist/
 build-log.txt
 codesign-log.txt
 *-log.txt
+*-log-older-macs.txt
 *.log
 *.tgz
 *.zip
@@ -38,3 +40,6 @@ SAFE TO DELETE*/
 
 # Rust build output
 native/reel-core/target/
+
+# Electron for the older-Macs edition (downloaded by the build)
+.electron-cache/

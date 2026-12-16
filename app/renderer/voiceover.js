@@ -32,7 +32,8 @@ export function wavHeader(frames, ch, rate) {
 export function placeTake(doc, media, take, { punch = false, trackId = null } = {}) {
   let tr = trackId && doc.tracks.find(t => t.id === trackId) ? trackId : null;
   const s = take.start, e = take.start + take.length;
-  if (!tr) tr = doc.tracks.find(t => /voice/i.test(t.name || '') && (punch || isFree(doc, t.id, s, take.length)))?.id || null;
+  // (1.16) not a track that's muted (one set aside, say by Put parts together): the take would be silent there
+  if (!tr) tr = doc.tracks.find(t => /voice/i.test(t.name || '') && !t.muted && (punch || isFree(doc, t.id, s, take.length)))?.id || null;
   if (!tr) { const t = addTrack(doc); t.name = doc.tracks.some(x => x.name === 'Voice-over') ? `Voice-over ${doc.tracks.length}` : 'Voice-over'; tr = t.id; }
   if (punch) {
     // cut the old take at In and Out and lift the middle; the pieces either side get short fades
@@ -58,6 +59,21 @@ export function placeTake(doc, media, take, { punch = false, trackId = null } = 
 }
 
 let open = null;
+/** The Record window's choice of input on a two-input interface ('auto' = input 1, '2', 'mix', 'stereo'). */
+export function recInput() {
+  try { return (JSON.parse(localStorage.getItem('rec-settings') || '{}') || {}).micInput || 'auto'; } catch { return 'auto'; }
+}
+/** (1.20) One input of a two-channel device as mono, the way the screen recording takes it: input 1 (or 2) as it is,
+ *  or both mixed. */
+export function pickInput(ctx, src, which) {
+  const split = ctx.createChannelSplitter(2), g = ctx.createGain();
+  src.connect(split);
+  if (which === 'mix' || which === 'stereo') { split.connect(g, 0); split.connect(g, 1); g.gain.value = 0.5; }
+  else split.connect(g, which === '2' ? 1 : 0);
+  g.channelCount = 1; g.channelCountMode = 'explicit';
+  return g;
+}
+
 export function openVoiceOver(app, { punch = false } = {}) {
   if (!app.doc) return;
   if (open) { open.setMode(punch); return; }
@@ -219,10 +235,15 @@ export function openVoiceOver(app, { punch = false } = {}) {
       stopRec = cancelRec = null;
     };
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: micSel.value ? { exact: micSel.value } : undefined, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+      // (1.20) the input the screen recording uses, at its level. Asking the Mac for one channel made it average an
+      // interface's two inputs (a mic on input 1, nothing on input 2): every voice-over and punch-in came out 6 dB
+      // quieter than the same voice in a screen recording
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: micSel.value ? { exact: micSel.value } : undefined, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } } });
       ctx = new AudioContext({ sampleRate: 48000 });
       await ctx.audioWorklet.addModule('rec-worklet.js');
-      const src = ctx.createMediaStreamSource(stream);
+      let src = ctx.createMediaStreamSource(stream);
+      const devCh = Math.min(2, stream.getAudioTracks()[0].getSettings().channelCount || 1);
+      if (devCh === 2) src = pickInput(ctx, src, recInput());
       node = new AudioWorkletNode(ctx, 'rec-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit', processorOptions: { channels: 1 } });
       const sink = ctx.createGain(); sink.gain.value = 0; src.connect(node); node.connect(sink); sink.connect(ctx.destination);
       const n = (doc.media.filter(m => m.voTake).length || 0) + 1;

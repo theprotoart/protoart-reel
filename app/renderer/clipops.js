@@ -1,10 +1,11 @@
 // Clip operations from ScreenFlow's Edit / Insert menus, adapted to Reel: freeze frame, play in reverse,
 // detach audio, lock, group, trim to the playhead, in/out points, copy and paste style or properties,
 // save frame, delete unused media.
+import { allClips } from './lib/nest.js';
 import { el, modal, toast, ask, promptText } from './ui.js';
 import {
   uid, mediaById, clipEnd, sourceTime, propsAt, animated, ANIMATABLE, newMediaClip, insertTime, trim,
-  freeTrack, isFree, withGroups, addTrack, closeGap, closeAllGaps, removeRange,
+  freeTrack, isFree, openTrack, withGroups, addTrack, closeGap, closeAllGaps, removeRange,
 } from './model.js';
 
 const FREEZE_SECONDS = 2;
@@ -136,7 +137,7 @@ export function detachAudio(app) {
       if (a.keys) for (const p of Object.keys(a.keys)) if (!p.startsWith('audio.')) delete a.keys[p];
       if (c.keys) for (const p of Object.keys(c.keys)) if (p.startsWith('audio.')) delete c.keys[p];
       // lowest free track, like other sound
-      a.track = [...d.tracks].reverse().find(tr => isFree(d, tr.id, a.start, a.duration))?.id || addTrack(d).id;
+      a.track = [...d.tracks].reverse().find(tr => openTrack(d, tr.id, a.start, a.duration))?.id || addTrack(d).id;
       c.audio = { ...c.audio, mute: true };
       c.detached = a.id;
       d.clips.push(a); made.push(a.id);
@@ -311,7 +312,7 @@ export async function saveFrame(app) {
 export async function deleteUnusedMedia(app) {
   const doc = app.doc;
   const used = new Set();
-  for (const c of doc.clips) { used.add(c.media); if (c.reversed) used.add(c.reversed.media); }
+  for (const c of allClips(doc)) { used.add(c.media); if (c.reversed) used.add(c.reversed.media); if (c.cutoutFrom) used.add(c.cutoutFrom); } // (1.16) nested clips' too
   const unused = doc.media.filter(m => !used.has(m.id));
   if (!unused.length) { toast('Every file in the project is on the timeline.'); return; }
   const names = unused.slice(0, 12).map(m => m.name).join(', ') + (unused.length > 12 ? `, and ${unused.length - 12} more` : '');
@@ -463,7 +464,7 @@ export async function alignToGuide(app, preset = null) {
         const c = take;
         c.adrOriginal = { media: c.media, in: c.in || 0, start: c.start, duration: c.duration, speed: c.speed || 1 };
         c.media = am.id; c.in = 0; c.speed = 1; c.start = g0; c.duration = g1 - g0;
-        if (!isFree(d, c.track, c.start, c.duration, [c.id])) c.track = (d.tracks.find(t => isFree(d, t.id, c.start, c.duration, [c.id])) || addTrack(d)).id;
+        if (!isFree(d, c.track, c.start, c.duration, [c.id])) c.track = (d.tracks.find(t => openTrack(d, t.id, c.start, c.duration, [c.id])) || addTrack(d)).id;
         if (prefs.mute) { guide.audio = { ...(guide.audio || {}), mute: true }; }
       });
       const s = res.stats || {};

@@ -4,6 +4,7 @@
 import { Muxer } from './lib/mp4.js';
 import { openVideo, openAudio, forgetVideos } from './lib/sources.js';
 import { drawFrame } from './compositor.js';
+import { FrameCache, animUrl, animsAt } from './lib/animframes.js';
 import { FxChain } from './lib/trackfx.js';
 import { mediaById, sourceTime, duration as docDuration, gainAt, panAt, panGains, clipEnd, activeClips, spanStart, spanEnd } from './model.js';
 import { cursorAt } from './cursor.js';
@@ -12,7 +13,7 @@ import { GlFx, parseCube } from './lib/glfx.js';
 import { MasterChain, LoudnessMeter, TruePeakLimiter } from './lib/master.js';
 import { HttpReader, WavAudio } from './lib/sources.js';
 import { GifEncoder, ApngEncoder } from './lib/anim.js';
-import { stretch, warp } from './lib/stretch.js';
+import { stretch, warp, pitchShift } from './lib/stretch.js';
 import { mapAt } from './lib/retime.js';
 import { clipPlan, sourceRange, mixClip, softClip as softClipMix, pcm24 } from './lib/mixplan.js';
 
@@ -76,6 +77,7 @@ async function run({ doc, token, opts }) {
   // ---------------- sources
   const used = doc.clips.filter(c => c.type === 'media' && !c.disabled && spanStart(c) < end && spanEnd(c) > start);
   const video = new Map(), images = new Map(), audio = new Map(), cursors = new Map(), mattes = new Map(), luts = new Map();
+  const anims = new FrameCache(async (id, i) => createImageBitmap(await (await fetch(animUrl(token, id, i))).blob()), { keep: 8, ahead: 0, close: b => b.close?.() });
   // pictures placed in elements (an end screen's boxes)
   if (withVideo) for (const c of doc.clips) {
     if (c.type !== 'element' || c.disabled || !(spanStart(c) < end && spanEnd(c) > start)) continue;
@@ -173,7 +175,9 @@ async function run({ doc, token, opts }) {
   const stretched = new Map();
   // the stretched sound of a clip is held in memory: up to 10 minutes of it on 8 GB Macs, 20 with more
   // (and clips with a time map, Elastic Wave or a retime curve: their speed changes along the clip)
-  const keepsPitch = c => ((c.speed || 1) !== 1 && c.audio?.keepPitch !== false || !!c.retime) && c.duration <= (opts.stretchMax || 600);
+  // (1.12) and clips with their pitch moved (semitones), which go the same way and are then shifted
+  const pitched = c => Math.abs(Number(c.audio?.pitch) || 0) > 0.01;
+  const keepsPitch = c => ((c.speed || 1) !== 1 && c.audio?.keepPitch !== false || !!c.retime || pitched(c)) && c.duration <= (opts.stretchMax || 600);
   const stretchedOf = async (c, src) => {
     if (stretched.has(c.id)) return stretched.get(c.id);
     const speed = c.speed || 1, srcLen = c.retime ? c.retime[c.retime.length - 1].s : c.duration * speed, a0 = Math.floor((c.in || 0) * src.rate), n = Math.ceil(srcLen * src.rate) + 4;
@@ -185,7 +189,11 @@ async function run({ doc, token, opts }) {
       if (c.audio?.keepPitch === false) { // tape: read along the map, so faster parts sound higher
         out = res.map(ch => { const o = new Float32Array(outLen); for (let i = 0; i < outLen; i++) { const p = map(i), k = Math.floor(p), f = p - k; o[i] = (ch[k] ?? 0) * (1 - f) + (ch[k + 1] ?? ch[k] ?? 0) * f; } return o; });
       } else out = warp(res, map, outLen, RATE);
+    } else if (c.audio?.keepPitch === false && speed !== 1) { // tape (only here because its pitch is moved too)
+      const outLen = Math.ceil(c.duration * RATE);
+      out = res.map(ch => { const o = new Float32Array(outLen); for (let i = 0; i < outLen; i++) { const p = i * speed, k = Math.floor(p), f = p - k; o[i] = (ch[k] ?? 0) * (1 - f) + (ch[k + 1] ?? ch[k] ?? 0) * f; } return o; });
     } else out = stretch(res, speed, RATE);
+    if (pitched(c)) out = pitchShift(out, Math.max(-24, Math.min(24, Number(c.audio.pitch))), RATE);
     const v = { L: out[0], R: out[1] || out[0] };
     stretched.set(c.id, v);
     return v;
@@ -355,11 +363,22 @@ async function run({ doc, token, opts }) {
   const ctx = canvas ? canvas.getContext('2d', { alpha: false, willReadFrequently: anim || framesOnly }) : null;
   const animEnc = !anim ? null : opts.kind === 'gif' ? new GifEncoder(W, H, emit, { dither: opts.dither !== false, loop: opts.loop !== false }) : new ApngEncoder(W, H, emit, { loop: opts.loop !== false });
   if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; }
+  // (1.16) a vertical export of what's inside the viewer's 9:16 guide: the wide picture drawn at the export's height,
+  // and the guide's part of it kept (opts.crop: its left edge and width, as fractions of the canvas)
+  const crop = opts.crop && canvas ? opts.crop : null;
+  const full = crop ? new OffscreenCanvas(Math.max(W, Math.round(W / crop.w)), H) : null;
+  const fullCtx = full ? full.getContext('2d', { alpha: false }) : null;
+  if (fullCtx) { fullCtx.imageSmoothingEnabled = true; fullCtx.imageSmoothingQuality = 'high'; }
+  const paint = (c, t) => {
+    if (!full) return drawFrame(c, doc, t, sources);
+    drawFrame(fullCtx, doc, t, sources);
+    c.drawImage(full, Math.round(crop.x * full.width), 0, W, H, 0, 0, W, H);
+  };
   const current = new Map(); // clip id -> source for this frame
   const sources = {
     frame: (c) => current.get(c.id) || null,
-    image: id => images.get(id) || null,
-    cursor: (c, st) => { const m = mediaById(doc, c.media); const data = m && cursors.get(m.id); return data ? cursorAt(data, m.cursorOffset || 0, st, c.cursor?.smooth || 0) : null; },
+    image: id => (typeof id === 'string' && id.startsWith('anim:') ? anims.get(id) : images.get(id) || null),
+    cursor: (c, st) => { const m = mediaById(doc, c.media); const data = m && cursors.get(m.id); return data ? cursorAt(data, m.cursorOffset || 0, st, c.cursor?.smooth || 0, m.cursorWin) : null; },
     input: c => { const m = mediaById(doc, c.media); return (m && cursors.get(m.id)) || null; },
     fx: () => { if (gl === undefined) { try { gl = new GlFx(); } catch (err) { gl = null; self.postMessage({ type: 'warn', message: `Filters skipped: ${err.message}` }); } } return gl; },
     lut: file => luts.get(file) || null,
@@ -369,6 +388,7 @@ async function run({ doc, token, opts }) {
   const currentMatte = new Map();
   /** Loads every source frame showing at time t. */
   const gather = async t => {
+    await anims.ensure(animsAt(doc, t)); // (1.21) imported animations' frames for this moment
     current.clear(); currentMatte.clear();
     const now = activeClips(doc, t), here = new Set(now.map(c => c.id));
     // close the decoders of clips that aren't showing: macOS has only a few hardware decoders, and a long edit
@@ -398,7 +418,7 @@ async function run({ doc, token, opts }) {
   if (framesOnly) {
     for (const [i, t] of (opts.times || []).entries()) {
       if (cancelled) throw new Error('Cancelled');
-      await gather(t); drawFrame(ctx, doc, t, sources);
+      await gather(t); paint(ctx, t);
       const px = ctx.getImageData(0, 0, W, H).data;
       const ready = new Promise(r => { more = r; });
       self.postMessage({ type: 'frame', i, data: px }, [px.buffer]);
@@ -413,12 +433,12 @@ async function run({ doc, token, opts }) {
     if (cancelled) throw new Error('Cancelled');
     if (encErr) throw encErr;
     const t = start + i / fps;
-    if (mbSamples === 1) { await gather(t); drawFrame(ctx, doc, t, sources); }
+    if (mbSamples === 1) { await gather(t); paint(ctx, t); }
     else {
       for (let s = 0; s < mbSamples; s++) {
         const ts = Math.max(start, t + ((s / mbSamples) - 0.5) * 0.5 / fps);
         await gather(ts);
-        drawFrame(subCtx, doc, ts, sources);
+        paint(subCtx, ts);
         ctx.globalAlpha = 1 / (s + 1); // running average of the samples
         ctx.drawImage(sub, 0, 0);
       }

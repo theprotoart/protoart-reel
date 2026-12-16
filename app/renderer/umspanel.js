@@ -1,15 +1,15 @@
 // 💬 UMS: lists the "um"s, "uh"s and other fillers in the speech, like TAKES lists takes. Listen to each one,
 // switch CUT / KEEP, remove one now with 🗑, or REMOVE every one marked CUT in one go (⌘Z brings them back).
 // The list is kept in the project (doc.ums) and follows the edit as you cut.
-import { el, toast, dragBy } from './ui.js';
+import { el, toast, dragBy, modal } from './ui.js';
 import { removeRange, mediaById, uid } from './model.js';
 import { playRange } from './fillers.js';
 import { mergeRanges } from './lib/words.js';
+import { cleanupPlan } from './lib/cleanup.js';
 import { findUms, levelOnTimeline, fillerHits } from './lib/ums.js';
 import { ensureSource } from './fx.js';
 import { timelineWords, speechClips, speechPrefs, saveSpeechPrefs, trackSelect, LANGS, stopListening } from './transcript.js';
 import { peaksFor } from './peaks.js';
-import { umModel, reloadModel, teachUms, findYourUms, teachFromTimeline, notAnUm, isSoundWord } from './umvoice.js';
 
 // the words on the timeline as last heard (the transcript is cached, so getting them again is quick): each um is
 // shown in its sentence, the words either side, so you can tell what was picked up without playing it
@@ -54,7 +54,7 @@ export function countFillersIn(app, ids) {
 
 /** The kind of an um, for the filters: um / uh, like / you know, a sound between words, your trained voice, a word you looked for. */
 export const catOf = u => u.cat || (u.kind === 'sound' ? 'sound' : u.kind === 'voice' ? 'voice' : u.kind === 'find' ? 'find' : u.cut ? 'um' : 'phrase');
-const CATS = [['all', 'All'], ['um', 'Um · uh'], ['phrase', 'Like · you know'], ['voice', 'Taught'], ['sound', 'Sounds']];
+const CATS = [['all', 'All'], ['um', 'Um · uh'], ['phrase', 'Like · you know'], ['sound', 'Sounds']];
 
 /**
  * Listens to the speech and replaces the project's list of ums (words you looked for stay). With ums you taught
@@ -157,7 +157,6 @@ async function listenByEar(app, { locale, track, ranges = null, clipIds = null, 
   // only voices: music and sound effects (a beat, a song) are never searched for ums. Their beats looked like ums to
   // the voice matching and filled the list with ones that weren't there
   const clips = speechClips(app.doc, track).filter(c => (!clipIds || clipIds.includes(c.id)) && !notVoice(app.doc, c));
-  const trained = !!umModel();
   // the sounds in the pauses between words (and at a clip's very start or end, where a cut often leaves an um),
   // from the waveform: the ums the speech recogniser didn't write down
   const sources = await Promise.all(clips.map(async clip => ({ clip, peaks: await peaksFor(app, mediaById(app.doc, clip.media)).catch(() => null) })));
@@ -168,48 +167,8 @@ async function listenByEar(app, { locale, track, ranges = null, clipIds = null, 
     edges.push([c.start, inside[0].t], [inside[inside.length - 1].end, c.start + c.duration]);
   }
   const guessed = findUms(words, levelOnTimeline(sources), { edges });
-  let found = [];
-  if (trained) {
-    const heard = findUms(words, null);
-    app.deck?.tally(heard.length, 'filler words found', { done: false });
-    const yours = await findYourUms(app, clips, onStatus);
-    // one found inside a word the recogniser heard clearly (a long one: "people", "floating") is that word, not a filler
-    const inWord = y => y.joined && words.some(w => String(w.text).replace(/[^\p{L}]/gu, '').length >= 4 && Math.min(w.end, y.end) - Math.max(w.t, y.t) > (y.end - y.t) * 0.8);
-    // a taught sound has to sound like one: about as long as you said it when teaching (not a 0.2 s scrap of a 0.6 s
-    // "you know"), and not sitting on an ordinary word the speech recogniser heard clearly ("screen", "the"…).
-    // Without these, a voice model with only a few takes listed ordinary speech as dozens of "you know"s.
-    const model = umModel(), took = new Map();
-    for (const w of model?.words || []) { const ls = w.prints.map(pr => (pr.length * 160 + 400) / 16000).sort((a, b) => a - b); if (ls.length) took.set(w.word, ls[Math.floor(ls.length / 2)]); }
-    const norm = x => String(x).toLowerCase().replace(/[^\p{L}']+/gu, '');
-    const FILL = new Set(['um', 'umm', 'uh', 'uhh', 'uhm', 'er', 'erm', 'ah', 'hmm', 'mm', 'mhm']);
-    // about as long as you said it when teaching: not a scrap, and not a stretch of speech either
-    const longest = new Map();
-    for (const w of model?.words || []) { const ls = w.prints.map(pr => (pr.length * 160 + 400) / 16000); if (ls.length) longest.set(w.word, Math.max(...ls)); }
-    const longEnough = y => !took.has(y.word) || ((y.end - y.t) >= took.get(y.word) * 0.6 && (y.end - y.t) <= Math.max(0.5, longest.get(y.word) * 1.4));
-    // ums sit between the words the recogniser wrote: one that overlaps ordinary words (all of them together) for more
-    // than a quarter of its length is speech, not an um ("so this is the lighting source that it" isn't an "um")
-    const onSpeech = y => {
-      const own = new Set(String(y.word).toLowerCase().split(/\s+/).map(norm));
-      let over = 0;
-      for (const w of words) { const n = norm(w.text); if (!n || FILL.has(n) || own.has(n)) continue; over += Math.max(0, Math.min(w.end, y.end) - Math.max(w.t, y.t)); }
-      return over > (y.end - y.t) * 0.25;
-    };
-    found = [...heard, ...yours.filter(y => !heard.some(h => h.t < y.end && h.end > y.t) && !inWord(y) && longEnough(y) && !onSpeech(y)).map(y => ({ t: y.t, end: y.end, text: y.word === 'umm' ? 'um' : y.word, kind: 'voice', cut: y.sure }))]; // every sound you taught (ums, breaths, sneezes…) is marked CUT when Reel is sure
-    // what your voice didn't match is still listed from the pauses (kept until you choose CUT): a taught voice can
-    // miss an um said into the next word, or on another mic, and it used to mean those weren't listed at all
-    for (const g of guessed) if (g.kind === 'sound' && !found.some(f => f.t < g.end && f.end > g.t)) found.push(g);
-    // words and phrases you taught ("you know", "but yeah"): found where the speech recogniser wrote them, not by ear
-    for (const w of model?.words || []) {
-      if (isSoundWord(w.word)) continue;
-      const q = String(w.word).toLowerCase().split(/\s+/).map(norm).filter(Boolean);
-      if (!q.length) continue;
-      for (let i = 0; i + q.length <= words.length; i++) {
-        if (!q.every((k, j) => norm(words[i + j].text) === k)) continue;
-        const a = words[i], b = words[i + q.length - 1];
-        if (!found.some(f => f.t < b.end && f.end > a.t)) found.push({ t: a.t, end: b.end, text: w.word, kind: 'voice', cut: false });
-      }
-    }
-  } else found = guessed;
+  // (1.16) the words the speech model wrote down and the sounds in the pauses (teaching Reel your ums by ear is gone)
+  let found = guessed;
   const trackAt = t => clips.find(c => t >= c.start - 0.01 && t < c.start + c.duration)?.track;
   // just some clips (the selected ones): what's found in them replaces what was listed there, the rest stays
   const within = u => !ranges || ranges.some(([a, b]) => u.t >= a - 0.01 && u.t < b);
@@ -319,7 +278,7 @@ export function openUms(app) {
   const removeBtn = el('button', { class: 'hw amber', text: 'REMOVE' });
   const markBtn = el('button', { class: 'hw', text: '🏷 MARK', title: 'Put a marker on each one shown instead of cutting (to edit by hand). Click again to take the um markers off' });
   const allBtn = el('button', { class: 'mini ums-all', text: 'ALL CUT', title: 'Mark every one shown CUT (click again to KEEP them)' });
-  const clearBtn = el('button', { class: 'mini ums-clear', text: '🧹 CLEAR', title: 'Clear the list (nothing in the edit changes; ⌘Z brings the list back). Then LISTEN to scan again with what you’ve taught Reel since.', onclick: () => { app.cmd('ums-clear'); refresh(true); } });
+  const clearBtn = el('button', { class: 'mini ums-clear', text: '🧹 CLEAR', title: 'Clear the list (nothing in the edit changes; ⌘Z brings the list back). Then LISTEN to scan again.', onclick: () => { app.cmd('ums-clear'); refresh(true); } });
   // what's shown: a kind (or a word you looked for), the chosen track, and the selected clip
   let filter = 'all';
   const chips = el('div', { class: 'ums-chips' });
@@ -327,25 +286,14 @@ export function openUms(app) {
   const selRow = el('label', { class: 'ums-sel', title: 'Show only the ums inside the clips selected on the timeline' }, onlySel, el('span', { text: 'Only the selected clip' }));
   const findIn = el('input', { type: 'search', placeholder: 'Find a word: the, like, so…', title: 'Every time this word (or these words) is said, added to the list to keep or cut' });
   const findBtn = el('button', { class: 'mini', text: 'FIND' });
-  const teachBtn = el('button', { class: 'mini ums-teach' });
-  const drawTeach = () => {
-    const m = umModel();
-    teachBtn.textContent = m ? '🎙 YOUR UMS ✓' : '🎙 TEACH REEL YOUR UMS';
-    teachBtn.title = m ? `Reel knows your ${m.words.map(w => w.word).join(' and ')}: LISTEN AGAIN finds them in your voice. Click to record them again or forget them.` : 'Record your um and uh a few times: Reel learns them in your voice and finds them (even the ones speech recognition leaves out), here and in AUTO EDIT';
-  };
-  teachBtn.addEventListener('click', () => teachUms(app, { onDone: () => { drawTeach(); refresh(true); } }));
-  // with word-for-word speech set up, fillers are read off what was said: teaching Reel your ums by ear isn't needed,
-  // so it's out of the way (shown again if word-for-word speech is removed)
-  const teachRow = el('div', { class: 'row ums-teach-row' }, teachBtn);
   let vbReady = false;
-  drawTeach();
   // ⭐ word-for-word speech (CrisperWhisper on this Mac): how fillers are found best. Offered here until it's set up
   const vbBox = el('div', { class: 'ums-vb' });
   let vbBusy = false;
   const drawVb = async () => {
     const st = await app.api.verbatimStatus?.().catch(() => null);
     if (!st) { vbBox.replaceChildren(); return; }
-    vbReady = !!st.ready; teachRow.hidden = vbReady;
+    vbReady = !!st.ready;
     if (st.ready) {
       vbBox.replaceChildren(el('div', { class: 'ums-vb-on', title: 'Every word said is written down, ums and uhs included, on this Mac; each recording once, then kept.' },
         el('b', { text: '✓ WORD-FOR-WORD SPEECH' }), el('span', { text: ` · CrisperWhisper ${st.use} finds them (not by ear)` })));
@@ -372,12 +320,11 @@ export function openUms(app) {
   const root = el('div', { class: 'vo-panel takes-panel ums-panel' },
     el('div', { class: 'vo-head' }, el('b', { text: '💬 FILLER WORDS' }), el('span', { class: 'spacer' }), el('button', { class: 'mini', text: '×', title: 'Close', onclick: () => close() })),
     el('p', { class: 'note takes-how' },
-      el('b', { text: 'Ums, uhs, filler words and the sounds you taught Reel. ' }),
+      el('b', { text: 'Ums, uhs and filler words. ' }),
       'Reel lists them here. Um and uh are marked CUT; "like", "you know" and sounds are marked KEEP: play them first. 🗑 removes one now; REMOVE cuts the ones shown marked CUT.'),
     vbBox,
     el('div', { class: 'row ums-opts' }, lang, track),
     el('div', { class: 'row ums-find' }, findIn, findBtn),
-    teachRow,
     chips, selRow,
     list, status, prog,
     el('div', { class: 'takes-foot' }, listenBtn, markBtn, removeBtn));
@@ -405,7 +352,7 @@ export function openUms(app) {
     if (!app.doc) { close(); return; }
     const all = umsOf(app.doc);
     const selIds = onlySel.checked ? app.selection.clips.join() : '';
-    const now = JSON.stringify(all.map(u => [u.id, u.t, u.cut])) + busy + filter + track.value + selIds + onlySel.checked + !!umModel();
+    const now = JSON.stringify(all.map(u => [u.id, u.t, u.cut])) + busy + filter + track.value + selIds + onlySel.checked;
     if (!force && now === sig) return;
     sig = now;
     let ums = shownOf(all);
@@ -436,9 +383,9 @@ export function openUms(app) {
     listenBtn.disabled = busy;
     const listed = (app.doc.ums || []).some(u => u.kind !== 'find'), selNow = onlySel.checked && selClips().length;
     listenBtn.textContent = listed ? (selNow ? '🧹 CLEAR & RESCAN CLIP' : '🧹 CLEAR & RESCAN') : selNow ? '👂 LISTEN TO THE CLIP' : '👂 LISTEN FOR FILLERS';
-    listenBtn.title = listed ? `Clear the fillers listed${selNow ? ' in the selected clip' : ''} and listen again, with everything you’ve taught Reel so far (⌘Z brings the old list back)` : 'Listen to the speech and list every um, uh and filler (it runs on this Mac)';
+    listenBtn.title = listed ? `Clear the fillers listed${selNow ? ' in the selected clip' : ''} and listen again (⌘Z brings the old list back)` : 'Listen to the speech and list every um, uh and filler (it runs on this Mac)';
     allBtn.textContent = ums.length && ums.every(u => u.cut) ? 'ALL KEEP' : 'ALL CUT';
-    if (!app.doc.ums) { list.replaceChildren(el('p', { class: 'takes-empty', text: vbReady ? 'Press LISTEN FOR FILLERS. Reel writes down every word said on the track you choose (each recording once, then kept) and lists every um, uh and filler in it.' : 'Press LISTEN FOR FILLERS. Reel listens to the speech on the track you choose and lists every um, uh and filler it hears. 🎙 TEACH REEL YOUR UMS first and it finds them in your voice too.' })); return; }
+    if (!app.doc.ums) { list.replaceChildren(el('p', { class: 'takes-empty', text: vbReady ? 'Press LISTEN FOR FILLERS. Reel writes down every word said on the track you choose (each recording once, then kept) and lists every um, uh and filler in it.' : 'Press LISTEN FOR FILLERS. Reel listens to the speech on the track you choose and lists every um, uh and filler it hears.' })); return; }
     if (!ums.length) { list.replaceChildren(el('p', { class: 'takes-empty', text: all.length ? 'None here: pick another filter, track or clip.' : 'No ums found. Nice and clean.' })); return; }
     // the words around each one: fetched once (from the cached transcript), then the list is drawn again with them
     if (ctxWords && ctxSig !== layoutSig(app.doc)) ctxWords = null;
@@ -457,14 +404,6 @@ export function openUms(app) {
           refresh(true);
         } });
         const del = el('button', { class: 'mini ums-del', text: '🗑', title: 'Remove this one now (closes the gap)', onclick: () => cutOne(u) });
-        // teach Reel from this one (anyone's voice, a guest's too), or tell it a match isn't an um
-        const teach = cat === 'voice'
-          ? el('button', { class: 'mini ums-learn', text: '✗', title: 'Not an um: Reel won’t match this (or anything like it) again, and it comes off the list', onclick: async () => {
-              try { await notAnUm(app, u.t, u.end, u.track || ''); app.commit(d => { d.ums = (d.ums || []).filter(x => x.id !== u.id); }); toast('Got it: that isn’t an um.'); } catch (e) { toast(e.message); }
-            } })
-          : cat !== 'find' ? el('button', { class: 'mini ums-learn', text: '✦', title: 'Teach Reel this is an um (in this voice, a guest’s too): LISTEN AGAIN then finds others like it', onclick: async () => {
-              try { const m = await teachFromTimeline(app, u.t, u.end, cat === 'sound' ? 'umm' : u.text, u.track || ''); drawTeach(); toast(`Learned it. Reel now knows ${m.words.map(w => `${w.prints.length} ${w.word}`).join(', ')}; LISTEN AGAIN to find more like it.`, 5000); } catch (e) { toast(e.message); }
-            } }) : null;
         const name = cat === 'sound' ? '(sound)' : cat === 'voice' ? `${u.text} ✦` : `“${u.text}”`;
         const tip = cat === 'sound' ? 'A short sound between words: often an um the speech recogniser left out. Play it to check.' : cat === 'voice' ? 'Sounds like the ums you taught Reel (in your voice)' : cat === 'find' ? 'A word you looked for' : 'Heard as a word';
         // the sentence it was said in: the words either side, the picked-up part lit
@@ -477,7 +416,7 @@ export function openUms(app) {
         return el('div', { class: 'take-row ums-row' + (u.cut ? ' dropped' : '') + (cat === 'sound' ? ' ums-sound' : '') + (cat === 'voice' ? ' ums-voice' : '') }, play,
           el('span', { class: 'take-name', text: name, title: tip }),
           el('span', { class: 'take-time', text: `${fmt(u.t)} · ${(u.end - u.t).toFixed(1)} s`, onclick: () => app.seek(u.t), title: 'Go there' }),
-          toggle, teach, del, ctx);
+          toggle, del, ctx);
       }));
   };
   track.addEventListener('change', () => { saveSpeechPrefs({ ...speechPrefs(), track: track.value }); refresh(true); });
@@ -536,8 +475,7 @@ export function openUms(app) {
     if (busy) return;
     busy = true; refresh(true);
     saveSpeechPrefs({ ...speechPrefs(), locale: lang.value, track: track.value });
-    // a fresh scan: the latest of what you taught Reel, and the old list cleared first (for the clip, or all of it)
-    reloadModel();
+    // a fresh scan: the old list cleared first (for the clip, or all of it)
     const sel = onlySel.checked ? selClips().filter(c => speechClips(app.doc).includes(c)) : [];
     const ranges = sel.length ? sel.map(c => [c.start, c.start + c.duration]) : null;
     app.fillerScope = sel.length ? { ids: sel.map(c => c.id) } : null;
@@ -549,15 +487,92 @@ export function openUms(app) {
       eta.reset(); showProg(0, 'loading');
       const found = await listen(app, { locale: lang.value, track: track.value, ranges, clipIds: sel.length ? sel.map(c => c.id) : null }, (t, f, how) => { status.textContent = t; showProg(f ?? 0, how); });
       const n = found.filter(u => u.cut).length;
-      status.textContent = found.length ? `${found.length} found, ${n} marked CUT.${umModel() || vbReady ? '' : ' 🎙 Teach Reel your ums to find the ones it can’t hear as words.'}` : '';
+      status.textContent = found.length ? `${found.length} found, ${n} marked CUT.${vbReady ? '' : ' Set up ⭐ word-for-word speech (above) to find the ones it can’t hear as words.'}` : '';
     } catch (e) { status.textContent = e.message; app.deck?.untally(); }
     finally { busy = false; showProg(null); refresh(true); }
   });
   const timer = setInterval(() => refresh(), 700);
   const close = () => { clearInterval(timer); clearInterval(stopTimer); root.remove(); panel = null; };
-  panel = { root, refresh, close, drawTeach };
+  panel = { root, refresh, close };
   refresh(true);
 }
+/**
+ * (1.12) After a new recording is written down word for word (in the background): its fillers listed, and Reel asks
+ * whether to clean it up. It always asks, never cuts on its own. CLEAN UP cuts the ums marked CUT and shortens the
+ * long pauses, in that recording's clips only (one step: ⌘Z brings it all back); "like", "you know" and sounds stay
+ * in 💬 FILLERS to listen to first. Quiet when there's nothing to clean.
+ */
+export async function offerCleanup(app, mediaId) {
+  const token = app.token;
+  const m = mediaById(app.doc, mediaId);
+  if (!m) return;
+  // the recording's clips and words as the timeline is now (heard again from the kept transcript after an edit: quick)
+  const look = async () => {
+    const clips = speechClips(app.doc).filter(c => c.media === mediaId);
+    if (!clips.length) return null;
+    const spans = clips.map(c => [c.start, c.start + c.duration]);
+    const found = await listenVerbatim(app, { locale: speechPrefs().locale, track: '', ranges: spans, clipIds: clips.map(c => c.id) });
+    const words = (ctxWords || []).filter(w => clips.some(c => c.track === w.track && w.t >= c.start - 0.01 && w.t < c.start + c.duration));
+    return { found, words, spans, sig: layoutSig(app.doc) };
+  };
+  let seen;
+  try { seen = await look(); } catch { return; }
+  if (!seen || app.token !== token) return;
+  refreshUms();
+  const sped = () => app.doc.clips.filter(c => c.type === 'media' && !c.disabled && (c.speed || 1) !== 1).map(c => [c.start, c.start + c.duration]);
+  const pauseOn = el('input', { type: 'checkbox', checked: true });
+  const tight = el('input', { type: 'checkbox' });
+  const how = () => !pauseOn.checked ? 'off' : tight.checked ? 'tight' : 'normal';
+  // the ums as they are in the list now (you may have switched some to KEEP), inside the recording's clips
+  const plan = v => cleanupPlan((app.doc.ums || []).filter(u => u.verbatim && u.kind !== 'find'), v.words, v.spans, sped(), { pauses: how() });
+  const p = plan(seen);
+  if (!p.cuts.length && !p.pauses.length) {
+    if (p.kept.length) toast(`✍ “${m.name}” is written down: no ums to cut. 💬 FILLERS lists ${p.kept.length} to listen to (“like”, “you know”, sounds).`, 6000);
+    else toast(`✍ “${m.name}” is written down word for word: no ums or long pauses in it.`, 4500);
+    return;
+  }
+  const s = n => n === 1 ? '' : 's';
+  const sum = el('p', { class: 'cleanup-sum' });
+  const show = () => {
+    const q = plan(seen);
+    sum.textContent = (q.cuts.length === 1 ? '1 um or uh' : `${q.cuts.length} ums and uhs`) + (pauseOn.checked ? ` and ${q.pauses.length} long pause${s(q.pauses.length)}` : '') + `: ${q.seconds.toFixed(1)} s shorter.`;
+    tight.disabled = !pauseOn.checked;
+  };
+  show();
+  pauseOn.onchange = show; tight.onchange = show;
+  const body = el('div', { class: 'cleanup' },
+    el('p', { text: `“${m.name}” is written down word for word. Reel found:` }), sum,
+    p.kept.length ? el('p', { class: 'dim', text: `${p.kept.length} more (“like”, “you know”, breaths and other sounds) ${p.kept.length === 1 ? 'is' : 'are'} kept: ${p.kept.length === 1 ? 'it’s' : 'they’re'} in 💬 FILLERS to listen to first.` }) : '',
+    el('label', { class: 'check' }, pauseOn, ' Shorten long pauses too'),
+    el('label', { class: 'check' }, tight, ' Tight (shorter pauses, for a quick pace)'),
+    el('p', { class: 'dim', text: 'Only this recording is cut; sped-up clips stay whole. ⌘Z brings it all back.' }));
+  // not over another window, and never while recording: once that's done
+  while (document.querySelector('.backdrop') || document.body.classList.contains('recording')) await new Promise(r => setTimeout(r, 1500));
+  if (app.token !== token) return;
+  modal(`Clean up “${m.name}”?`, body, [
+    { label: 'Not now', onClick: c => c() },
+    { label: 'Show me the list', onClick: c => { c(); openUms(app); } },
+    { label: 'Clean up', cls: 'hw amber', onClick: async c => {
+      c();
+      if (app.token !== token) return;
+      // edited since it was looked at: looked at again, so the cuts land on the words where they are now
+      if (seen.sig !== layoutSig(app.doc)) { try { seen = await look(); } catch { seen = null; } }
+      if (!seen || app.token !== token) { toast('That recording isn’t on the timeline any more: nothing cut.', 4000); return; }
+      const q = plan(seen), ids = new Set(q.cuts.map(u => u.id));
+      if (!q.ranges.length) return;
+      let total = 0;
+      app.commit(d => {
+        for (const r of mergeRanges(q.ranges).reverse()) total += removeRange(d, r.t, r.end);
+        d.ums = (d.ums || []).filter(u => !ids.has(u.id));
+      });
+      const left = fillerCount(app);
+      app.deck?.tally(left, 'fillers left', { from: left + q.cuts.length });
+      toast(`Cleaned up “${m.name}”: ${q.cuts.length} um${s(q.cuts.length)}${q.pauses.length ? ` and ${q.pauses.length} pause${s(q.pauses.length)}` : ''} cut (${total.toFixed(1)} s). ⌘Z brings them back.`, 6000);
+      refreshUms();
+    } },
+  ]);
+}
+
 export function closeUms() { panel?.close(); }
-/** Redraws the Ums panel if it's open (after you teach Reel your ums elsewhere). */
-export function refreshUms() { panel?.refresh(true); panel?.drawTeach?.(); }
+/** Redraws the Ums panel if it's open. */
+export function refreshUms() { panel?.refresh(true); }

@@ -3,7 +3,7 @@
 //! One job per run. Reel's main process (app/engine/core.js) starts it, writes the job to stdin and reads one
 //! line of JSON from stdout. Jobs are binary, little-endian, so sound needs no conversion:
 //!
-//!   "RCORE1\n" then a command line ("version\n", "umfind\n", "analyze\n", "mp4info\n", "mix\n", "mixloud\n" or "mixmaster\n"), then the command's body.
+//!   "RCORE1\n" then a command line ("version\n", "analyze\n", "mp4info\n", "mix\n", "mixloud\n" or "mixmaster\n"), then the command's body.
 //!
 //! mp4info body (1.2): path (u32 length + UTF-8) of one video file, which it only reads. Answers its tracks and every
 //!   sample's place and timing (the first part of picture export: the core reading video files itself).
@@ -11,8 +11,6 @@
 //! analyze body: path (u32 length + UTF-8) of one media file, which it only reads. Answers the file's sample
 //!   rate, waveform peaks (100 a second) and loudness profile (K-weighted mean square every 100 ms).
 //!
-//! umfind body: threshold f64 · words u32 · per word (name: u32 length + UTF-8, prints u32, per print a Print)
-//!   · nots u32 + Prints · samples u32 + that many f32 (16 kHz mono).  A Print is frames u32 + frames × 12 f32.
 //!
 //! Every count is checked against what's left of the input, so a bad job is refused, never trusted.
 //! mix body: rate f64 · total u64 · mix gain f64 · limiters u32 + (ceiling f64, release f64) each · soft limit u8 · codec u8 (0 WAV, 1 AAC) · bitrate u32 · output
@@ -37,12 +35,10 @@ mod mix;
 mod stretch;
 mod fx;
 mod master;
-mod umvoice;
 mod watch;
 mod vexport;
 
 use std::io::{Read, Write};
-use umvoice::{Model, Print, Word, COEFS};
 
 const MAX_INPUT: usize = 1 << 31; // 2 GB: about nine hours of 16 kHz sound
 
@@ -80,15 +76,6 @@ impl<'a> Input<'a> {
     fn f32s(&mut self, n: usize) -> Result<Vec<f32>, String> {
         Ok(self.take(n * 4)?.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
     }
-    fn print(&mut self) -> Result<Print, String> {
-        let n = self.count(COEFS * 4)?;
-        let v = self.f32s(n * COEFS)?;
-        Ok(v.chunks_exact(COEFS).map(|c| { let mut f = [0f32; COEFS]; f.copy_from_slice(c); f }).collect())
-    }
-    fn prints(&mut self) -> Result<Vec<Print>, String> {
-        let n = self.count(4)?;
-        (0..n).map(|_| self.print()).collect()
-    }
 }
 
 fn json_str(s: &str) -> String {
@@ -103,29 +90,6 @@ fn json_str(s: &str) -> String {
     }
     o.push('"');
     o
-}
-
-fn umfind(inp: &mut Input) -> Result<String, String> {
-    let threshold = inp.f64()?;
-    if !(threshold > 0.0 && threshold.is_finite()) { return Err("bad threshold".into()); }
-    let nw = inp.count(8)?;
-    let mut words = Vec::with_capacity(nw);
-    for _ in 0..nw {
-        let len = inp.count(1)?;
-        if len > 64 { return Err("word too long".into()); }
-        let word = String::from_utf8(inp.take(len)?.to_vec()).map_err(|_| "bad word")?;
-        words.push(Word { word, prints: inp.prints()? });
-    }
-    let nots = inp.prints()?;
-    let n = inp.count(4)?;
-    let x = inp.f32s(n)?;
-    if x.iter().any(|v| !v.is_finite()) { return Err("the sound has invalid samples".into()); }
-    let m = Model { words, nots, threshold };
-    let hits = umvoice::find_in_samples(&m, &x);
-    let body: Vec<String> = hits.iter().map(|h| format!(
-        "{{\"t\":{},\"end\":{},\"word\":{},\"d\":{},\"sure\":{}}}",
-        h.t, h.end, json_str(&m.words[h.word].word), h.d, h.sure)).collect();
-    Ok(format!("{{\"ok\":true,\"hits\":[{}]}}", body.join(",")))
 }
 
 fn floats(v: &[f32]) -> String {
@@ -359,8 +323,19 @@ fn read_layer(inp: &mut Input, npics: usize) -> Result<frame::Layer, String> {
         let mut v = [0.0; 18]; for x in v.iter_mut() { *x = inp.f64()?; }
         // the key byte: 1 a green-screen key follows; 1.13: + 2 a LUT, + 4 a background-removal matte, after the wheels
         let kb = inp.u8()?;
-        if kb > 7 { return Err("bad grade".into()); }
+        if kb > 15 || (kb & 8 != 0 && kb & 1 == 0) { return Err("bad grade".into()); }
         let key = if kb & 1 == 1 { let mut k = [0.0; 6]; for x in k.iter_mut() { *x = inp.f64()?; } Some(([k[0], k[1], k[2]], k[3], k[4], k[5])) } else { None };
+        // 1.20: + 8 more to the key: how many more colours to take out u8, then each r, g, b f64; how many to keep u8,
+        // each r, g, b f64; how much brightness counts f64 (0..1)
+        let (mut key_more, mut key_keep, mut key_luma) = (vec![], vec![], 0.0);
+        if kb & 8 != 0 {
+            let three = |inp: &mut Input| -> Result<[f64; 3], String> { let c = [inp.f64()?, inp.f64()?, inp.f64()?]; if c.iter().all(|x| x.is_finite() && (0.0..=1.0).contains(x)) { Ok(c) } else { Err("bad key colour".into()) } };
+            let n = inp.u8()? as usize; if n > 16 { return Err("bad key".into()); }
+            for _ in 0..n { key_more.push(three(inp)?); }
+            let n = inp.u8()? as usize; if n > 16 { return Err("bad key".into()); }
+            for _ in 0..n { key_keep.push(three(inp)?); }
+            key_luma = inp.f64()?; if !(0.0..=1.0).contains(&key_luma) { return Err("bad key".into()); }
+        }
         let mut t = [0.0; 15]; for x in t.iter_mut() { *x = inp.f64()?; }
         // a LUT: which (u32, as sent) · how much f64; a matte: its source u32 · feather f64
         let lut = if kb & 2 != 0 { let (i, amt) = (inp.u32()?, inp.f64()?); let l = inp.luts.get(i).cloned().ok_or("bad LUT")?; if !(0.0..=1.0).contains(&amt) { return Err("bad LUT".into()); } Some((l, amt)) } else { None };
@@ -369,7 +344,7 @@ fn read_layer(inp: &mut Input, npics: usize) -> Result<frame::Layer, String> {
         let three = |i: usize| [t[i], t[i + 1], t[i + 2]];
         Some(grade::Grade { gw, gh, exposure: v[0], contrast: v[1], saturation: v[2], vibrance: v[3], temperature: v[4], tint: v[5], highlights: v[6], shadows: v[7],
             in_black: v[8], in_white: v[9], gamma_v: v[10], out_black: v[11], out_white: v[12], brightness: v[13], sharpen: v[14], vignette: v[15], bw: v[16], aberr: v[17],
-            key, m_mul: three(0), m_add: three(3), lift: three(6), gam: three(9), gain: three(12), lut, matte })
+            key, key_more, key_keep, key_luma, m_mul: three(0), m_add: three(3), lift: three(6), gam: three(9), gain: three(12), lut, matte })
     } else { None };
     Ok(frame::Layer { src, alpha, m, rect, look, fill: None, filter, grade, ink: None, mask: None })
 }
@@ -477,7 +452,7 @@ fn mix_job(inp: &mut Input, loudness: bool, mastered: bool) -> Result<String, St
             for _ in 0..ng { gains.push((inp.u64()?, inp.f64()?, inp.f64()?, inp.f64()?)); }
             if src >= sources.len() || !(inn >= 0.0 && inn.is_finite()) || !(src_len > 0.0 && src_len < 3.0 * 3600.0) || !(speed > 0.0 && speed < 100.0)
                 || ![cs, ce, start].iter().all(|v| v.is_finite()) || gains.iter().any(|g| !(g.1.is_finite() && g.2.is_finite() && g.3.is_finite())) || gains.windows(2).any(|w| w[1].0 < w[0].0) { return Err("bad stretched clip".into()); }
-            stretched.push(stretch::Stretched { src, inn, src_len, speed, cs, ce, start, gains, l: vec![], r: vec![], ready: false, map: vec![], dur: 0.0, tape: false });
+            stretched.push(stretch::Stretched { src, inn, src_len, speed, cs, ce, start, gains, l: vec![], r: vec![], ready: false, map: vec![], dur: 0.0, tape: false, pitch: 0.0, tape_plain: false });
         }
         let no = inp.count(4)?;
         for _ in 0..no { let k = inp.u32()?; if k >= plans.len() + stretched.len() { return Err("bad clip order".into()); } order.push(k); }
@@ -518,6 +493,16 @@ fn mix_job(inp: &mut Input, loudness: bool, mastered: bool) -> Result<String, St
             s.map = pts; s.dur = dur; s.tape = tape;
         }
     }
+    // pitch (1.18, after the time maps): for each stretched clip, semitones f64 (0: as it is) · tape u8 (plays its plain
+    //   speed like tape) · the clip's length f64 (for that)
+    if inp.at < inp.b.len() {
+        for s in stretched.iter_mut() {
+            let (semis, tape, dur) = (inp.f64()?, inp.u8()? != 0, inp.f64()?);
+            if !(semis.is_finite() && semis.abs() <= 24.0) || !(dur > 0.0 && dur < 3.0 * 3600.0) { return Err("bad pitch".into()); }
+            s.pitch = semis; s.tape_plain = tape && s.map.is_empty();
+            if s.tape_plain && s.dur == 0.0 { s.dur = dur; }
+        }
+    }
     let mut job = mix::Job { rate, total, mix_gain, limiters, soft, sources, plans, clicks, stretched, order, win, tol, chain_of, chains, bus };
     job.prepare()?;
     let mut sink: Box<dyn mix::Sink> = match codec {
@@ -542,7 +527,6 @@ fn run(b: &[u8]) -> Result<String, String> {
     if inp.take(7)? != b"RCORE1\n" { return Err("not a reel-core job".into()); }
     match inp.line()? {
         "version" => Ok(format!("{{\"ok\":true,\"version\":{}}}", json_str(env!("CARGO_PKG_VERSION")))),
-        "umfind" => umfind(&mut inp),
         "analyze" => analyze_job(&mut inp),
         "mp4info" => mp4_job(&mut inp),
         "mp4head" => mp4head_job(&mut inp),
@@ -644,7 +628,7 @@ fn vexport_job(b: &[u8]) -> Result<String, String> {
     });
     vexport::blocking(1); // stdout: the encoder's input
     // stdout as the plain descriptor it is (not Rust's line-buffered stdout: these are frames, not lines)
-    let mut out = std::io::BufWriter::with_capacity(w * h * 4, unsafe { std::fs::File::from_raw_fd(1) });
+    let mut out = std::io::BufWriter::with_capacity(w * h * 4, vexport::FdOut::new(1));
     let n = vexport::run(w, h, bg, &mut sources, plans, total, samples, &mut out, ovl.as_mut().map(|r| r as &mut dyn std::io::Read), |d, t| {
         let mut e = std::io::stderr().lock();
         let _ = writeln!(e, "{{\"progress\":{}}}", d as f64 / t.max(1) as f64);

@@ -88,7 +88,7 @@ async function setup(key, onEvent) {
       say(0.05, 'Updating the installer…');
       await kitten.run(py(), ['-I', '-m', 'pip', 'install', '--upgrade', 'pip', 'setuptools', 'wheel'], { env, job });
       let n = 0;
-      await kitten.run(py(), ['-I', '-m', 'pip', 'install', '--prefer-binary', PACKAGE, ...PINS], { env, job, onLine: l => {
+      await kitten.run(py(), ['-I', '-m', 'pip', 'install', '--prefer-binary', ...kitten.lockArgs('verbatim', base.version), PACKAGE, ...PINS], { env, job, onLine: l => {
         const r = /^(Collecting|Downloading|Installing collected packages)\s*(\S*)/.exec(l); if (!r) return;
         if (r[1] === 'Collecting') n++;
         say(0.06 + Math.min(0.34, n / 40 * 0.34), r[1].startsWith('Installing') ? 'Installing the packages (PyTorch is the big one)…' : `Getting ${r[2].replace(/[^\w.\-[\]]/g, '').slice(0, 40)}…`);

@@ -11,6 +11,17 @@ export const FORMATS = {
   square: { w: 1080, h: 1080, label: '1:1 square' },
 };
 
+/**
+ * (1.16) The part of a canvas a format's guide shows in the viewer: the format's shape, as tall (or as wide) as the
+ * canvas allows, in the middle. { x, y, w, h } as fractions of the canvas. An export "what's inside the guide" keeps
+ * exactly this part.
+ */
+export function guideCrop(canvas, F) {
+  const cw = canvas.width || 1920, ch = canvas.height || 1080, a = F.w / F.h;
+  const w = Math.min(cw, ch * a), h = Math.min(ch, cw / a);
+  return { x: (cw - w) / 2 / cw, y: (ch - h) / 2 / ch, w: w / cw, h: h / ch };
+}
+
 /** Scale (Reel's clip scale, 1 = fit inside) that makes media of srcW×srcH fill a W×H canvas. */
 export function coverScale(srcW, srcH, W, H) {
   const fit = Math.min(W / srcW, H / srcH), fw = srcW * fit, fh = srcH * fit;
@@ -21,7 +32,27 @@ export function coverScale(srcW, srcH, W, H) {
  * Where to put the clip over time. focus: [{ t, x, y, w }] in the media's 0..1 space (w = how much it counts).
  * Returns keys [{ t, x, y }] for the clip's position (canvas fractions), smooth and inside the edges.
  */
-export function reframeKeys(focus, { srcW, srcH, W, H, scale, duration, dead = 0.12, step = 0.5, follow = 0.6 }) {
+export function reframeKeys(focus, { srcW, srcH, W, H, scale, duration, dead = 0.12, step = 0.5, follow = 0.6, cuts = [] }) {
+  // (1.20) shots framed one by one: at a cut the frame jumps with the picture (a key held up to it), never panning
+  // across it, which is what gives an automatic reframe away
+  const cs = (cuts || []).filter(t => t > 0.05 && t < duration - 0.05).sort((a, b) => a - b);
+  if (cs.length) {
+    const out = [], edges = [0, ...cs, duration];
+    for (let i = 0; i < edges.length - 1; i++) {
+      const a = edges[i], b = edges[i + 1];
+      const seg = focus.filter(p => p.t >= a && p.t < b).map(p => ({ ...p, t: p.t - a }));
+      const ks = seg.length ? reframeKeys(seg, { srcW, srcH, W, H, scale, duration: b - a, dead, step, follow }) : [];
+      if (!ks.length) { if (out.length) out[out.length - 1].hold = true; continue; }
+      if (out.length) {
+        // hold the last shot's frame right up to the cut, then the new shot's frame from the cut
+        const last = out[out.length - 1];
+        if (a - last.t > 0.03) out.push({ t: a - 0.02, x: last.x, y: last.y });
+        out[out.length - 1].hold = true;
+      }
+      for (const k of ks) out.push({ ...k, t: k.t + a });
+    }
+    return out;
+  }
   const fit = Math.min(W / srcW, H / srcH), mw = srcW * fit * scale, mh = srcH * fit * scale;
   const maxX = Math.max(0, (mw - W) / (2 * W)), maxY = Math.max(0, (mh - H) / (2 * H));
   const toX = u => 0.5 + Math.max(-maxX, Math.min(maxX, (0.5 - u) * mw / W));
@@ -94,9 +125,10 @@ export function reframeDoc(d, F, mode, ids, plans = new Map()) {
     }
     c.props = { ...c.props, scale: s, x: 0.5, y: 0.5 };
     const focus = plans.get(c.id);
+    const cuts = plans.get(c.id + ':cuts') || [];
     if (mode === 'follow' && focus && focus.length) {
-      const ks = reframeKeys(focus, { srcW: cw, srcH: ch, W, H, scale: s, duration: c.duration });
-      for (const q of ks) { putKey(c, 'props.x', q.t, q.x, 1 / 60, 'ease'); putKey(c, 'props.y', q.t, q.y, 1 / 60, 'ease'); }
+      const ks = reframeKeys(focus, { srcW: cw, srcH: ch, W, H, scale: s, duration: c.duration, cuts });
+      for (const q of ks) { putKey(c, 'props.x', q.t, q.x, 1 / 120, q.hold ? 'hold' : 'ease'); putKey(c, 'props.y', q.t, q.y, 1 / 120, q.hold ? 'hold' : 'ease'); }
       c.props.x = ks[0]?.x ?? 0.5; c.props.y = ks[0]?.y ?? 0.5;
     }
   }

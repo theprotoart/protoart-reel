@@ -73,21 +73,134 @@ export async function clipSpeech(app, c, seconds = 15) {
   } finally { audio.close?.(); }
 }
 
-/** Saves a voice from the selected clip: its sound, and what's said in it (heard by the Mac's speech recognition). */
+/** Reads [from, to) seconds of a media file's sound, as mono samples at its own rate. */
+async function readSpeech(app, m, from, to) {
+  const audio = await openAudio(`app://reel/m/${app.token}/${encodeURIComponent(m.file)}`, m.file);
+  if (!audio) throw new Error(`“${m.name}” has no sound.`);
+  try {
+    const rate = audio.rate, n = Math.max(0, Math.round((to - from) * rate));
+    const chs = await audio.read(Math.round(from * rate), n);
+    const mono = new Float32Array(n);
+    for (const ch of chs) for (let i = 0; i < n; i++) mono[i] += ch[i] / chs.length;
+    return { rate, samples: mono };
+  } finally { audio.close?.(); }
+}
+/** Straight-line resampling (pieces from files at different rates joined into one). */
+function resample(x, from, to) {
+  if (from === to) return x;
+  const n = Math.round(x.length * to / from), out = new Float32Array(n), k = from / to;
+  for (let i = 0; i < n; i++) { const p = i * k, j = Math.floor(p), f = p - j; out[i] = (x[j] || 0) * (1 - f) + (x[j + 1] ?? x[j] ?? 0) * f; }
+  return out;
+}
+
+/**
+ * Saves a voice from the selection: what's said, heard by the Mac's speech recognition, and the sound.
+ *  · several clips selected (one person's lines in a podcast or interview, spliced out): all of them, joined, up
+ *    to 25 seconds; the best way when people talk over each other or take turns
+ *  · one clip, with In and Out marked inside it: exactly that part
+ *  · one clip: 15 seconds from the playhead (or from its start)
+ */
 export async function cloneFromSelection(app, onStatus) {
-  const c = app.doc.clips.find(x => app.selection.clips.includes(x.id) && x.type === 'media');
-  if (!c) throw new Error('Select a clip of the person speaking first (5 to 30 seconds of just them, no music).');
-  onStatus('Reading the clip…');
-  const s = await clipSpeech(app, c);
+  const sel = app.doc.clips.filter(x => app.selection.clips.includes(x.id) && x.type === 'media' && (() => { const m = mediaById(app.doc, x.media); return m && (m.kind === 'audio' || m.hasAudio); })())
+    .sort((p, q) => p.start - q.start);
+  if (!sel.length) throw new Error('Select a clip of the person speaking first (5 to 30 seconds of just them, no music). In a podcast: splice out a few of one person’s lines, select those pieces (⇧-click), and clone from them.');
+  // which parts of which files
+  let parts;
+  const R = app.doc.range && app.doc.range.out > app.doc.range.in ? app.doc.range : null;
+  if (sel.length > 1) {
+    parts = [];
+    let total = 0;
+    for (const c of sel) {
+      if (total >= 25) break;
+      const sp = c.speed || 1, from = c.in || 0, len = Math.min(c.duration * sp, 25 - total);
+      if (len < 0.4) continue;
+      parts.push({ media: mediaById(app.doc, c.media), from, to: from + len }); total += len;
+    }
+    if (total < 5) throw new Error(`Those clips have ${total.toFixed(1)} seconds between them; a voice needs at least 5. Select more of the person’s lines.`);
+  } else {
+    const c = sel[0], sp = c.speed || 1, m = mediaById(app.doc, c.media);
+    if (R && R.in >= c.start - 0.01 && R.out <= c.start + c.duration + 0.01) {
+      const from = (c.in || 0) + (R.in - c.start) * sp, to = (c.in || 0) + (R.out - c.start) * sp;
+      if (to - from < 5) throw new Error('The part between In and Out is under 5 seconds; a voice needs at least 5.');
+      parts = [{ media: m, from, to: Math.min(to, from + 25) }];
+    } else {
+      const s0 = await clipSpeech(app, c);
+      parts = [{ media: s0.media, from: s0.from, to: s0.to, got: s0 }];
+    }
+  }
+  onStatus(parts.length > 1 ? `Reading ${parts.length} clips…` : 'Reading the clip…');
+  let rate = 0; const chunks = [];
+  for (const p of parts) {
+    const r = p.got ? { rate: p.got.rate, samples: p.got.samples } : await readSpeech(app, p.media, p.from, p.to);
+    if (!rate) rate = r.rate;
+    chunks.push(resample(r.samples, r.rate, rate));
+  }
+  const gap = Math.round(rate * 0.15), len = chunks.reduce((n, c) => n + c.length, 0) + gap * (chunks.length - 1);
+  const samples = new Float32Array(len);
+  let at = 0; for (const c of chunks) { samples.set(c, at); at += c.length + gap; }
+  let peak = 0; for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(samples[i]));
+  if (peak < 0.003) throw new Error('That part is silent. Pick where the person is talking.');
   onStatus('Listening to what’s said…');
   let locale = 'en-US'; try { locale = JSON.parse(localStorage.getItem('reel.speech') || '{}').locale || locale; } catch { /* default */ }
-  const r = await app.api.speechTranscribe(app.token, s.media.file, s.from, s.to, locale, 'kitten-clone');
-  const text = (r?.words || []).map(w => w.w || w.text || '').join(' ').replace(/\s+/g, ' ').trim();
-  if (text.split(' ').length < 4) throw new Error('No speech was heard in that part. Put the playhead where the person is talking.');
+  const said = [];
+  for (const p of parts) {
+    const r = await app.api.speechTranscribe(app.token, p.media.file, p.from, p.to, locale, 'kitten-clone');
+    said.push((r?.words || []).map(w => w.w || w.text || '').join(' '));
+  }
+  const text = said.join(' ').replace(/\s+/g, ' ').trim();
+  if (text.split(' ').length < 4) throw new Error('No speech was heard in that. Pick where the person is talking.');
   onStatus('');
-  const name = await promptText('Save this voice', `Heard: “${text.slice(0, 220)}${text.length > 220 ? '…' : ''}”\n\nName the voice:`, s.media.name?.replace(/\.[^.]+$/, '').slice(0, 30) || 'My voice', 'Save voice');
+  const m0 = parts[0].media;
+  const name = await promptText('Save this voice', `${parts.length > 1 ? `${parts.length} clips, ${(len / rate).toFixed(0)} seconds. ` : ''}Heard: “${text.slice(0, 220)}${text.length > 220 ? '…' : ''}”\n\nName the voice (the person’s name):`, m0.name?.replace(/\.[^.]+$/, '').slice(0, 30) || 'My voice', 'Save voice');
   if (!name) return null;
-  return app.api.kittenSaveVoice(name, s.samples, s.rate, text);
+  return app.api.kittenSaveVoice(name, samples, rate, text);
+}
+
+/**
+ * (1.12) Saves a voice from a sound file you pick (a voice memo, a recording of someone talking, a video): it's
+ * brought into the project's media, the first speech in it is found (silence at the start skipped), and about
+ * 15 seconds from there are used, with what's said heard by the Mac's speech recognition.
+ */
+export async function cloneFromFile(app, onStatus) {
+  const before = new Set(app.doc.media.map(m => m.id));
+  onStatus('Pick a sound file of one person talking (5 to 30 seconds is plenty, no music)…');
+  await app.importMedia();
+  const m = app.doc.media.find(x => !before.has(x.id) && (x.kind === 'audio' || x.hasAudio));
+  if (!m) {
+    onStatus('');
+    if (app.doc.media.some(x => !before.has(x.id))) throw new Error('That file has no sound in it. Pick a recording of someone talking.');
+    return null; // nothing picked (or it was in the project already: select its clip and use “Clone from the selected clip”)
+  }
+  onStatus('Finding the speech in it…');
+  const audio = await openAudio(`app://reel/m/${app.token}/${encodeURIComponent(m.file)}`, m.file);
+  if (!audio) throw new Error('Reel couldn’t read the sound in that file.');
+  let from = 0, samples, rate;
+  try {
+    rate = audio.rate;
+    const look = Math.min(Math.floor((m.duration || 60) * rate), Math.round(75 * rate));
+    const chs = await audio.read(0, look);
+    const mono = new Float32Array(look);
+    for (const ch of chs) for (let i = 0; i < look; i++) mono[i] += ch[i] / chs.length;
+    let peak = 0; for (let i = 0; i < look; i++) peak = Math.max(peak, Math.abs(mono[i]));
+    if (peak < 0.003) throw new Error('That file is silent (at least for its first minute).');
+    // the first 20 ms that's clearly sound, less a quarter second of air
+    const win = Math.round(rate * 0.02), gate = Math.max(0.004, peak * 0.05);
+    let a = 0;
+    for (; a + win < look; a += win) { let p = 0; for (let k = a; k < a + win; k++) p = Math.max(p, Math.abs(mono[k])); if (p >= gate) break; }
+    a = Math.max(0, a - Math.round(rate * 0.25));
+    const n = Math.min(look - a, Math.round(15 * rate));
+    if (n < 5 * rate) throw new Error('A voice needs at least 5 seconds of one person speaking; that file has less.');
+    samples = mono.slice(a, a + n); from = a / rate;
+  } finally { audio.close?.(); }
+  onStatus('Listening to what’s said…');
+  let locale = 'en-US'; try { locale = JSON.parse(localStorage.getItem('reel.speech') || '{}').locale || locale; } catch { /* default */ }
+  const r = await app.api.speechTranscribe(app.token, m.file, from, from + samples.length / rate, locale, 'kitten-clone');
+  const text = (r?.words || []).map(w => w.w || w.text || '').join(' ').replace(/\s+/g, ' ').trim();
+  if (text.split(' ').length < 4) throw new Error('No speech was heard at the start of that file. Pick a recording of one person talking.');
+  onStatus('');
+  const name = await promptText('Save this voice', `Heard: “${text.slice(0, 220)}${text.length > 220 ? '…' : ''}”\n\nName the voice:`, m.name?.replace(/\.[^.]+$/, '').slice(0, 30) || 'My voice', 'Save voice');
+  if (!name) return null;
+  return app.api.kittenSaveVoice(name, samples, rate, text);
 }
 
 const clean = e => String(e?.message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
@@ -155,11 +268,18 @@ export function kittenPanel(app, { clone = false, record = false } = {}) {
     const beats = el('div', { class: 'kit-beats' },
       ...EVENTS.map(e => el('button', { class: 'mini', text: `<${e}>`, title: `Insert a ${e} where the cursor is`, onclick: () => area() && insertAt(area(), `<${e}>`) })),
       el('button', { class: 'mini', text: '(((stress)))', title: 'Stress the selected word', onclick: () => area() && insertAt(area(), '(((', ')))') }));
-    const cloneB = el('button', { class: 'tool', text: '＋ Clone a voice from the selected clip', onclick: async () => {
+    const cloneB = el('button', { class: 'tool', text: '＋ Clone from the selected clip(s)', title: 'One clip: 15 seconds from the playhead (or between In and Out). Several clips (one person’s lines spliced out of a podcast): all of them joined', onclick: async () => {
       cloneB.disabled = true;
       try { const v = await cloneFromSelection(app, t => { note.textContent = t; }); if (v) { pref('voice', 'mine:' + v.id); toast(`Saved “${v.name}”. It’s first in the voice list.`); await draw(); } }
       catch (e) { note.textContent = clean(e); }
       cloneB.disabled = false;
+    } });
+    // (1.12) 📂 a sound file: picked, brought into the project, and cloned from
+    const fileB = el('button', { class: 'tool', text: '📂 Clone from a sound file…', title: 'Pick a recording of one person talking (a voice memo, an interview, a video). It’s added to the project’s media and about 15 seconds of the speech are used.', onclick: async () => {
+      fileB.disabled = true;
+      try { const v = await cloneFromFile(app, t => { note.textContent = t; }); if (v) { pref('voice', 'mine:' + v.id); toast(`Saved “${v.name}”. It’s first in the voice list.`); await draw(); } }
+      catch (e) { note.textContent = clean(e); }
+      fileB.disabled = false;
     } });
     // ● Record my voice: read a passage into the microphone right here (no clip needed)
     const recHost = el('div');
@@ -179,10 +299,10 @@ export function kittenPanel(app, { clone = false, record = false } = {}) {
       el('div', { class: 'row' }, el('label', { text: 'Emotion' }), emo),
       el('div', { class: 'row' }, el('label', { text: 'Delivery' }), seg),
       el('div', { class: 'row' }, el('label', { text: 'Add' }), beats),
-      el('div', { class: 'btn-row' }, recordB, cloneB),
+      el('div', { class: 'btn-row' }, recordB, fileB, cloneB),
       recHost,
       note,
-      el('p', { class: 'note', text: 'Your own voice: press ● Record my voice and read the passage aloud (about 15 seconds). From a clip: select a clip of one person talking (no music) and put the playhead where they start; 15 seconds from there are used. Only clone voices you have permission to use. Language voices speak their own language: type in it.' }));
+      el('p', { class: 'note', text: 'Your own voice: press ● Record my voice and read the passage aloud (about 15 seconds). From a file: 📂 pick a recording of one person talking. From a clip: select a clip of one person talking (no music) and put the playhead where they start (or mark In and Out around them); 15 seconds from there are used. A podcast with several people: splice out a few of one person’s lines, select those pieces (⇧-click) and clone: they’re joined into one voice. Only clone voices you have permission to use. Language voices speak their own language: type in it.' }));
     if (clone) { clone = false; setTimeout(() => cloneB.click(), 50); }
     else if (record) { record = false; setTimeout(() => recordB.click(), 50); }
   };

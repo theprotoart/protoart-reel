@@ -10,7 +10,7 @@ import { activeClips, animated, propsAt, mediaById, sourceTime } from '../model.
 import { stabilizeAt } from './stabilize.js';
 import { filterParams, needsGl } from './glfx.js';
 import { isBackgroundElement } from './elements.js';
-import { effectShapes, shutterGeom } from './fxshapes.js';
+import { effectShapes, shutterGeom, shutterShapes } from './fxshapes.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 /** a·b for canvas matrices [a, b, c, d, e, f] (x' = a x + c y + e, y' = b x + d y + f), b applied first */
@@ -40,7 +40,7 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
   // the core draws (as drawFrame puts them over the pictures), and they come to the core as pictures
   let overlay = !!(cs.burn && (doc.captions || []).some(c => t >= c.t && t < c.end)), blur = false;
   const layers = [];
-  let slots = 0, needs15 = false, needs16 = false; // (16: a look drawn in parts, or filtered: the 1.16 core)
+  let slots = 0, needs15 = false, needs16 = false, needs20 = false, needs21 = false; // (16: a look drawn in parts, or filtered: the 1.16 core)
   const overFx = []; // titles and graphics with transition effects, in order
   const keys = []; // slot number → the key the editor draws it under (the slots that aren't layers: a text reveal's cut)
   for (const k of activeClips(doc, t)) {
@@ -63,6 +63,8 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
       if (fqInk) { overFx.push({ id: k.id, ink: fqInk, dip: qDip }); overlay = true; }
       // a blurring call-out (1.13): the core blurs round it (overlay.rs), where the editor's drawing says
       if (k.type === 'callout' && (k.callout?.blur || 0) > 0) blur = true;
+      // (1.21) its dimming drawn by the core, not sent as a whole frame's picture
+      if (k.type === 'callout' && (k.callout?.dim || 0) > 0) needs21 = true;
       if (q.opacity > 0.001 || q.dip) overlay = true;
       continue;
     }
@@ -77,9 +79,16 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
     // a text reveal (1.15): the clip seen through words the editor draws (white, into a slot of their own that the
     // core reads as the cut), over their soft shadow (into a slot under the clip)
     const tm = p.textMask;
-    if (tm && shut) return { why: 'a text reveal with a radial shutter' }; // (with a wipe: the editor cuts the words to it)
-    if (tm && slots >= 62) return { why: 'too many text reveals' };
-    const fxInk = fx.shapes.length ? { ink: { m: [1, 0, 0, 1, 0, 0], clip: null, cut: null, shapes: fx.shapes }, alpha: 1 } : null;
+    // (with a wipe, or a radial shutter (1.16): the editor cuts the words to it; the shutter's blades, which the editor
+    // draws on the clip's own layer before the words cut it, go through the words alone, in a slot of their own)
+    if (tm && slots >= (shut ? 61 : 62)) return { why: 'too many text reveals' };
+    let shapes = fx.shapes, bladeInk = null;
+    if (tm && shut) {
+      const nb = shutterShapes(p.shutter, W, H).length;
+      bladeInk = { ink: { m: [1, 0, 0, 1, 0, 0], clip: null, cut: null, shapes: shapes.slice(0, nb) }, alpha: 1 };
+      shapes = shapes.slice(nb);
+    }
+    const fxInk = shapes.length ? { ink: { m: [1, 0, 0, 1, 0, 0], clip: null, cut: null, shapes }, alpha: 1 } : null;
     // a dip to black or white: a colour over everything drawn so far (after this clip, as drawFrame does)
     const dip = p.dip && p.dip.amount > 0 ? { fill: hexRGB(p.dip.color) || [0, 0, 0], alpha: clamp(p.dip.amount, 0, 1) } : null;
     if (p.opacity <= 0.001) { if (dip) layers.push(dip); continue; }
@@ -98,6 +107,8 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
       if (!needsGl(u, matteOn)) u = null;
       // a LUT file (1.13): its table, read before the export (luts: file → parseCube's), goes to the core with it
       else if (u.lut && !luts?.get(u.lut)) return { why: 'a LUT file that couldn’t be read' };
+      // a key with more colours, kept colours or brightness (1.20): the 1.20 core
+      if (u?.key && (u.key.more.length || u.key.keep.length || u.key.luma > 0)) needs20 = true;
     }
     // blur, exposure and colour moves (1.6): drawn as the canvas filter; with a rounded, bordered or shadowed box the
     // filter goes over the box's shadow and border too, and the picture is cut to the box after it (1.15, frame.rs)
@@ -110,12 +121,15 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
     // the keys pressed (1.12): words the editor draws over the frame, from the recording's pointer file
     if (c.keystrokes && c.keystrokes.show) { if (!cursor) return { why: 'keystroke display' }; overlay = true; }
     // pointer effects (1.11): drawn by the core as ink layers, from the recorded pointer (cursor(c, st), as the
-    // editor's sources.cursor); not yet on a turned, stabilized, bordered or blurred picture
+    // editor's sources.cursor); not yet on a turned or blurred picture
     const fxOn = !!((c.cursor && c.cursor.show !== false) || m.pointerSeparate);
     if (fxOn) {
       if (!cursor) return { why: 'pointer effects' };
-      if ((((m.rotation || 0) % 360) + 360) % 360 || (c.stab && m.kind === 'video') || filtered) return { why: 'pointer effects on a turned, stabilized or blurred picture' };
-      if (c.cursor?.magnify && (u || ((p.radius > 0 || p.border > 0) && (shut || (p.mask && p.mask.k < 1) || tm)))) return { why: 'the pointer magnifier on a filtered picture, or a rounded one in a wipe' };
+      // (1.12) on a stabilized or flipped picture the effects move and mirror with it (pointerInk), and a brightened or
+      // (de)saturated one changes their colours as the editor's filter does; a blurred one blurs them too in the
+      // editor, and a turned file is rare: those stay the editor's
+      if ((((m.rotation || 0) % 360) + 360) % 360 || p.blur || fblur) return { why: 'pointer effects on a turned or blurred picture' };
+      if (c.cursor?.magnify && (u || ((p.radius > 0 || p.border > 0 || (c.stab && m.kind === 'video')) && (shut || (p.mask && p.mask.k < 1) || tm)))) return { why: 'the pointer magnifier on a filtered picture, or a rounded one in a wipe' };
     }
     const { w: srcW0, h: srcH0 } = size(m);
     if (!(srcW0 > 0 && srcH0 > 0)) return { why: 'a picture whose size isn’t known' };
@@ -142,6 +156,7 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
     // stabilized: the picture moves against the camera's shake inside its box, zoomed so its edges stay out of sight
     const stab = c.stab && m.kind === 'video' ? stabilizeAt(c.stab, sourceTime(c, t)) : null;
     if (stab) { M = mul(M, scale(stab.zoom, stab.zoom)); M = mul(M, translate(stab.x * r.w, stab.y * r.h)); if (stab.rot) M = mul(M, rotate((stab.rot * 180) / Math.PI)); }
+    if (c.flipX) M = mul(M, scale(-1, 1)); // Flip (1.12): mirrored inside its box, as drawMedia
     const cl = p.crop[0] * dispW, ct = p.crop[1] * dispH, cw = cw0, chh = ch0;
     let rect;
     if (rot) {
@@ -164,13 +179,16 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
       look = { b: box, w: r.w, h: r.h, radius: Math.max(0, (p.radius || 0) * sx), border: Math.max(0, (p.border || 0) * sx), borderColor: hexRGB(p.borderColor || '#fff') || [255, 255, 255], shadow: Math.max(0, (p.shadow || 0) * sx), dy: Math.max(0, (p.shadow || 0) * sx * 0.25), cut: !!stab };
     }
     const filter = filtered ? { blur: Math.max(0, ((p.blur || 0) + fblur) * sx), bright: p.bright != null && Math.abs(p.bright - 1) > 0.005 ? +p.bright.toFixed(3) : 1, sat: p.sat != null && Math.abs(p.sat - 1) > 0.005 ? +Math.max(0, p.sat).toFixed(3) : 1 } : null;
-    const st = sourceTime(c, t);
+    // (1.12) never before the file's start: a clip starting between two frames (a character pose put in at a spoken
+    // word) is first drawn on the frame just before, a moment before its own 0; its first frame then
+    const st = Math.max(0, sourceTime(c, t));
     // a wipe, iris, clock, barn doors, blinds… (1.13): the clip seen through the transition's shape
     // a radial shutter (1.14): the clip seen through the iris's opening, the blades over it (fxInk)
     let mask = shut ? [{ poly: shutterGeom(p.shutter, W, H).v }] : p.mask && p.mask.k < 1 ? maskShapes(p.mask, W, H) : null;
     if (tm) {
       layers.push({ slot: slots++, key: 'reveal-shadow:' + c.id });
       keys[slots] = 'reveal-mask:' + c.id; mask = [{ slot: slots++ }];
+      if (bladeInk) { keys[slots] = 'reveal-words:' + c.id; bladeInk.mask = [{ slot: slots++ }]; }
       overlay = true; blur = true; needs15 = true;
     }
     const n0 = layers.length;
@@ -186,10 +204,15 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
     const borderAfter = cur && look && look.border > 0 ? { ...look, shadow: 0, dy: 0, cut: false, onlyBorder: true } : null;
     layers.push({ media: m.id, clip: c.id, st, alpha: clamp(p.opacity, 0, 1), m: M, rect, look: borderAfter ? { ...look, border: 0, cut: true } : look, filter, grade });
     if (cur) {
-      layers.push(...pointerInk(c, m, cur, { r, rot: p.rotation || 0, box, radius: look && (look.radius > 0 || look.border > 0) ? look : null, crop: [p.crop[0], p.crop[1], 1 - p.crop[0] - p.crop[2], 1 - p.crop[1] - p.crop[3]], disp: [dispW, dispH], sx, alpha: clamp(p.opacity, 0, 1), st }));
+      const fxLayers = pointerInk(c, m, cur, { r, rot: p.rotation || 0, box, stab, flip: !!c.flipX, radius: look && (look.radius > 0 || look.border > 0 || stab) ? look : null, crop: [p.crop[0], p.crop[1], 1 - p.crop[0] - p.crop[2], 1 - p.crop[1] - p.crop[3]], disp: [dispW, dispH], sx, alpha: clamp(p.opacity, 0, 1), st });
+      // (1.12) the editor draws them under the picture's filter (brightness, saturation): their colours changed the
+      // same way, the magnifier's picture filtered as the picture is
+      if (filter) for (const l of fxLayers) { if (l.ink) l.ink.shapes = l.ink.shapes.map(sh => filterShape(sh, filter)); else { l.filter = filter; needs16 = true; } }
+      layers.push(...fxLayers);
       if (borderAfter) { layers.push({ media: m.id, clip: c.id, st, alpha: clamp(p.opacity, 0, 1), m: M, rect, look: borderAfter, filter: null, grade: null }); needs16 = true; }
     }
     if (mask) for (let i = n0; i < layers.length; i++) layers[i].mask = mask; // (the magnifier's own cut can't be with one: see above)
+    if (bladeInk) layers.push(bladeInk);
     if (fxInk) layers.push(fxInk);
     if (dip) layers.push(dip);
   }
@@ -201,7 +224,7 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
     if (o.dip) layers.push(o.dip);
   }
   for (const l of layers) if (l.slot != null) keys[l.slot] = l.key;
-  return { bg, layers, overlay, slotKeys: keys, ...(blur || layers.some(l => l.mask) ? { needs13: true } : {}), ...(needs14 ? { needs14: true } : {}), ...(needs15 ? { needs15: true } : {}), ...(needs16 ? { needs16: true } : {}) };
+  return { bg, layers, overlay, slotKeys: keys, ...(blur || layers.some(l => l.mask) ? { needs13: true } : {}), ...(needs14 ? { needs14: true } : {}), ...(needs15 ? { needs15: true } : {}), ...(needs16 ? { needs16: true } : {}), ...(needs20 ? { needs20: true } : {}), ...(needs21 ? { needs21: true } : {}) };
 }
 
 /**
@@ -241,6 +264,25 @@ export function maskShapes(m, W, H) {
   }
 }
 
+/**
+ * (1.12) A colour [r, g, b, a] (0–255, alpha 0–1) as the picture's filter changes it: brightness (each colour times
+ * it), then saturate (the CSS matrix), each kept within 0..255, as frame.rs does to a filtered picture.
+ */
+export function filterColor(col, { bright = 1, sat = 1 }) {
+  if (!Array.isArray(col) || col.length < 3) return col;
+  const s = sat, M = [[0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s], [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s], [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s]];
+  const c = [0, 1, 2].map(i => clamp(col[i] * bright, 0, 255));
+  return [...M.map(row => clamp(row[0] * c[0] + row[1] * c[1] + row[2] * c[2], 0, 255)), ...col.slice(3)];
+}
+function filterShape(sh, f) {
+  const o = { ...sh };
+  for (const k of ['c', 'c0', 'c1', 'fill']) if (Array.isArray(o[k])) o[k] = filterColor(o[k], f);
+  if (Array.isArray(o.stroke)) o.stroke = [o.stroke[0], filterColor(o.stroke[1], f)];
+  if (Array.isArray(o.shadow)) o.shadow = [o.shadow[0], o.shadow[1], filterColor(o.shadow[2], f)];
+  if (Array.isArray(o.stops)) o.stops = o.stops.map(st => (Array.isArray(st) ? [st[0], filterColor(st[1], f)] : st));
+  return o;
+}
+
 const rgba = (hex, a) => { const c = hexRGB(hex) || [0, 0, 0]; return [c[0], c[1], c[2], clamp(a, 0, 1)]; };
 // the macOS-style arrow (compositor.js drawPointer), in pointer points: its white body, and the black inside
 const ARROW = [[0, 0], [0, 17], [4.2, 13], [7.2, 19.6], [9.8, 18.4], [6.9, 12], [12.3, 12]];
@@ -258,12 +300,17 @@ function boxOutline(M, w, h, r) {
     for (let i = 0; i <= N; i++) { const a = a0 + (i / Math.max(1, N)) * Math.PI / 2, u = cx + r * Math.cos(a), v = cy + r * Math.sin(a); pts.push([M[0] * u + M[2] * v + M[4], M[1] * u + M[3] * v + M[5]]); }
   return pts;
 }
-export function pointerInk(c, m, cur, { r, rot, box, radius, crop, disp, sx, alpha, st }) {
+export function pointerInk(c, m, cur, { r, rot, box, radius, crop, disp, sx, alpha, st, stab = null, flip = false }) {
   const fx = c.cursor || {};
   const [cl, ct, cw, ch] = crop;
   const x = -r.w / 2 + ((cur.x - cl) / cw) * r.w, y = -r.h / 2 + ((cur.y - ct) / ch) * r.h;
   let M = translate(r.cx, r.cy);
   if (rot) M = mul(M, rotate(rot));
+  const M0 = M; // the box itself (its outline, for the magnifier's cut)
+  // (1.12) as drawMedia: the effects drawn where the picture is, inside its stabilizing move (cut to the box, as the
+  // editor's clip) and its mirror, so they stay on what the pointer points at
+  if (stab) { M = mul(M, scale(stab.zoom, stab.zoom)); M = mul(M, translate(stab.x * r.w, stab.y * r.h)); if (stab.rot) M = mul(M, rotate((stab.rot * 180) / Math.PI)); }
+  if (flip) M = mul(M, scale(-1, 1));
   const cut = radius ? { b: box, w: r.w, h: r.h, radius: radius.radius } : null;
   const out = [];
   if (fx.spotlight) {
@@ -278,7 +325,7 @@ export function pointerInk(c, m, cur, { r, rot, box, radius, crop, disp, sx, alp
       out.push({ media: m.id, clip: c.id, st, alpha, m: lm, rect: [ux - half, uy - half, ux + half, uy + half],
         look: { b: mul(mul(M, translate(x, y)), scale(rad * 2, rad * 2)), w: rad * 2, h: rad * 2, radius: rad, border: 3 * sx, borderColor: [255, 255, 255], shadow: 18 * sx, dy: 0, cut: false }, filter: null, grade: null,
         // (1.15) on a rounded or bordered picture the editor draws it inside the box's outline: cut to it
-        ...(radius ? { mask: [{ poly: boxOutline(M, r.w, r.h, radius.radius) }] } : {}) });
+        ...(radius ? { mask: [{ poly: boxOutline(M0, r.w, r.h, radius.radius) }] } : {}) });
     }
   }
   const shapes = [];
@@ -405,8 +452,15 @@ export function encodeLayers(layers, srcOf, push, { luts = null, sent = new Map(
       [g.inBlack ?? 0, g.inWhite ?? 1, g.gammaV ?? 1, g.outBlack ?? 0, g.outWhite ?? 1, g.brightness || 0].forEach(f64);
       for (const n of ['sharpen', 'vignette', 'bw', 'aberr']) f64(g[n] || 0);
       // the key byte: 1 a key; 1.13: + 2 a LUT, + 4 a matte (their numbers after the wheels)
-      u8((g.key ? 1 : 0) | (g.lutFile ? 2 : 0) | (g.matte ? 4 : 0));
+      // (1.20) + 8: more to the key (the colours added and kept, how much brightness counts)
+      const keyMore = g.key && (g.key.more?.length || g.key.keep?.length || g.key.luma > 0);
+      u8((g.key ? 1 : 0) | (g.lutFile ? 2 : 0) | (g.matte ? 4 : 0) | (keyMore ? 8 : 0));
       if (g.key) [...rgb01(g.key.color), g.key.tol, g.key.soft, g.key.spill].forEach(f64);
+      if (keyMore) {
+        u8(g.key.more.length); g.key.more.forEach(c => rgb01(c).forEach(f64));
+        u8(g.key.keep.length); g.key.keep.forEach(c => rgb01(c).forEach(f64));
+        f64(g.key.luma || 0);
+      }
       [...(g.mMul || [1, 1, 1]), ...(g.mAdd || [0, 0, 0]), ...(g.lift || [0, 0, 0]), ...(g.gam || [1, 1, 1]), ...(g.gain || [1, 1, 1])].forEach(f64);
       if (g.lutFile) { u32(sent.get(g.lutFile)); f64(g.lutAmount); }
       if (g.matte) { u32(matteOf(l)); f64(g.matte.feather); }

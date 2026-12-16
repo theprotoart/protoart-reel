@@ -1,6 +1,8 @@
 // Live preview: keeps one media element per clip in step with the timeline clock, draws frames
 // with the shared compositor, and plays sound through the elements (volume follows fades).
+import { playable } from './lib/nest.js';
 import { drawFrame } from './compositor.js';
+import { FrameCache, animUrl, parseAnimKey } from './lib/animframes.js';
 import { pictureTrouble } from './picturefix.js';
 import { slopeAt, invertAt } from './lib/retime.js';
 import { activeClips, sourceTime, mediaById, duration, gainAt, panAt, panGains, clipEnd, spanStart, spanEnd } from './model.js';
@@ -20,6 +22,9 @@ export class Player {
     this.playing = false;
     this.els = new Map();     // clip id -> { el, file }
     this.images = new Map();  // media id -> HTMLImageElement
+    // (1.21) imported animations' frames
+    this.anims = new FrameCache((id, i) => new Promise(ok => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => ok(null); im.src = animUrl(this.app.token, id, i); }), { keep: 120, ahead: 12 });
+    this.anims.onLoad = () => this.queueDraw();
     this.cursors = new Map(); // media id -> cursor data | 'loading'
     this.raf = 0;
     this.listeners = new Set();
@@ -243,10 +248,35 @@ export class Player {
       gl.connect(merge, 0, 0); gr.connect(merge, 0, 1);
       const dest = this._trackIn(el._trackId);
       merge.connect(dest);
-      r = { gain, gl, gr, merge, track: el._trackId };
+      r = { src, gain, gl, gr, merge, track: el._trackId, pitch: null };
       this.routes.set(el, r);
       return r;
     } catch { this._noWebAudio = true; return null; }
+  }
+  /**
+   * (1.12) A clip with its pitch moved (semitones): a pitch shifter put between its sound and its gain (taken out
+   * again at 0). The shifter's code loads the first time it's needed; until then the clip plays as it is.
+   */
+  _setPitch(el, semis) {
+    const r = this._route(el);
+    if (!r || !this.actx) return;
+    const on = Math.abs(semis) > 0.01;
+    if (!on) {
+      if (r.pitch) { try { r.src.disconnect(); r.pitch.disconnect(); } catch { /* fine */ } r.src.connect(r.gain); r.pitch = null; }
+      return;
+    }
+    if (!this._pitchReady) {
+      this._pitchModule ||= this.actx.audioWorklet.addModule(new URL('./pitch-worklet.js', import.meta.url)).then(() => { this._pitchReady = true; }, () => { this._pitchModule = null; });
+      return;
+    }
+    if (!r.pitch) {
+      try {
+        const node = new AudioWorkletNode(this.actx, 'reel-pitch', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+        r.src.disconnect(); r.src.connect(node); node.connect(r.gain); r.pitch = node;
+      } catch { return; }
+    }
+    const ratio = 2 ** (Math.max(-24, Math.min(24, semis)) / 12), prm = r.pitch.parameters.get('ratio');
+    if (Math.abs(prm.value - ratio) > 1e-4) prm.setValueAtTime(ratio, this.actx.currentTime);
   }
   /** Stops a clip's sound that has left the playhead with a few-ms fade first: a sudden stop is a click. */
   _softStop(el) {
@@ -274,7 +304,8 @@ export class Player {
       e.volume = Math.min(1, Math.max(0, gain));
     }
   }
-  get doc() { return this.app.doc; }
+  // (1.16) what plays: nested clips laid out as their clips (lib/nest.js)
+  get doc() { return playable(this.app.doc); }
   onTime(fn) { this.listeners.add(fn); }
   _emit() { for (const f of this.listeners) f(this.time); }
 
@@ -366,8 +397,14 @@ export class Player {
     this.els.delete(id);
   }
   _image(m) {
-    let img = this.images.get(m.id);
-    if (!img) { img = new Image(); img.src = this.urlFor(m); img.onload = () => this.queueDraw(); this.images.set(m.id, img); }
+    // (1.20) by its file too: a refined cut-out keeps its id but gets a new file, which must show at once
+    const key = m.id + '\n' + m.file;
+    let img = this.images.get(key);
+    if (!img) {
+      img = new Image(); img.src = this.urlFor(m); img.onload = () => this.queueDraw();
+      for (const k of this.images.keys()) if (k.startsWith(m.id + '\n')) this.images.delete(k); // the old file's
+      this.images.set(key, img);
+    }
     return img;
   }
   _cursor(m) {
@@ -404,7 +441,7 @@ export class Player {
   get sources() {
     return {
       // a picture from the project by media id (an end screen's boxes); drawn once it has loaded
-      image: id => { const m = mediaById(this.doc, id); if (!m || m.kind !== 'image') return null; const img = this._image(m); return img.complete && img.naturalWidth ? img : null; },
+      image: id => { if (typeof id === 'string' && id.startsWith('anim:')) { const a = parseAnimKey(id), c = a && this.doc.clips.find(x => x.element?.animId === a.id); return this.anims.get(id, c?.element?.count); } const m = mediaById(this.doc, id); if (!m || m.kind !== 'image') return null; const img = this._image(m); return img.complete && img.naturalWidth ? img : null; },
       frame: (c) => {
         const m = mediaById(this.doc, c.media);
         if (!m) return null;
@@ -420,7 +457,7 @@ export class Player {
       cursor: (c, st) => {
         const m = mediaById(this.doc, c.media);
         const data = m && this._cursor(m);
-        return data ? cursorAt(data, m.cursorOffset || 0, st, c.cursor?.smooth || 0) : null;
+        return data ? cursorAt(data, m.cursorOffset || 0, st, c.cursor?.smooth || 0, m.cursorWin) : null;
       },
       input: c => { const m = mediaById(this.doc, c.media); return m ? this._cursor(m) : null; },
       fx: () => { if (this._gl === undefined) { try { this._gl = new GlFx(); } catch { this._gl = null; } } return this._gl; },
@@ -630,7 +667,9 @@ export class Player {
       };
       const hasSound = g > 0.0001;
       drive(el, fxOn ? 0 : g, hasSound && !fxOn);
-      if (fxOn) { const fe = this._fxEl(c); active.add(c.id + '#fx'); drive(fe, g, hasSound); }
+      const semis = Number(c.audio?.pitch) || 0;
+      if (semis || el._pitched) { this._setPitch(el, semis); el._pitched = !!semis; }
+      if (fxOn) { const fe = this._fxEl(c); active.add(c.id + '#fx'); drive(fe, g, hasSound); if (semis || fe._pitched) { this._setPitch(fe, semis); fe._pitched = !!semis; } }
       // the longest-running audible clip leads the clock
       if (hasSound && (!lead || clipEnd(c) > clipEnd(lead.c))) lead = { c, el: fxOn ? this._fxEl(c) : el, shift };
       if (c.matte && c.matte.file && !c.matte.off) {

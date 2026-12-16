@@ -315,3 +315,116 @@ body.recording #btn-record { animation: pulse 1.2s infinite; }
 .clip .xfade { position: absolute; top: 0; bottom: 0; pointer-events: none; z-index: 2; }
 .clip .xfade.in { left: 0; background: linear-gradient(to top right, rgba(255,214,140,0.38) 50%, transparent 50%); border-left: 1px solid rgba(var(--glow-d),0.8); }
 .clip .xfade.out { right: 0; background: linear-gradient(to top left, rgba(255,214,140,0.38) 50%, transparent 50%); border-right: 1px solid rgba(var(--glow-d),0.8); }
+
+/* (1.19) REMOVE BACKGROUND on the Video tab: a switch (ScreenFlow's way), and how */
+.bg-remove .bg-row { align-items: center; }
+.bg-remove .bg-row > label { font-weight: 600; color: var(--text); }
+.bg-switch { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; padding: 3px 10px 3px 4px; border-radius: 14px; cursor: pointer;
+  background: var(--panel-3); border: 1px solid var(--line-2); color: var(--text-dim); font: 600 11px/1 inherit; letter-spacing: 0.08em; }
+.bg-switch i { width: 30px; height: 18px; border-radius: 9px; background: #45454c; position: relative; transition: background .15s; }
+.bg-switch i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #d8d4ca; transition: left .15s; }
+.bg-switch.on { color: var(--amber); border-color: rgba(255,176,42,0.5); }
+.bg-switch.on i { background: var(--amber); }
+.bg-switch.on i::after { left: 14px; background: #fff; }
+.bg-switch:disabled { opacity: 0.6; cursor: progress; }
+.bg-ways { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 4px; }
+.bg-way { display: flex; gap: 8px; align-items: flex-start; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line-2); cursor: pointer; }
+.bg-way.lit { border-color: rgba(255,176,42,0.5); background: rgba(255,176,42,0.06); }
+.bg-way input { margin-top: 2px; accent-color: var(--amber); }
+.bg-way b { display: block; font-size: 12px; color: var(--text); }
+.bg-way small { display: block; font-size: 11px; color: var(--text-dim); line-height: 1.35; }
+/* (1.20) colour key: the colours taken out and kept, as chips; ⌖+ and ⌖− like Photoshop's Color Range */
+.bg-remove .key-row { align-items: center; gap: 8px; }
+.bg-remove .key-row > label { min-width: 62px; }
+.key-chips { display: flex; flex-wrap: wrap; gap: 5px; flex: 1; min-height: 22px; align-items: center; }
+.key-chip { width: 22px; height: 22px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.35); background: var(--chip); padding: 0; cursor: pointer; position: relative; display: inline-block; }
+.key-chip.main { cursor: default; box-shadow: 0 0 0 2px rgba(255,176,42,0.6); }
+.key-chip.in::after { content: '−'; position: absolute; inset: 0; display: grid; place-items: center; font: 700 13px/1 inherit; color: #fff; text-shadow: 0 0 3px #000; }
+.key-chip:not(.main):hover::before { content: '×'; position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,0.45); color: #fff; border-radius: 4px; font: 700 13px/1 inherit; }
+.key-pm { min-width: 40px; font-weight: 700; }
+.bg-remove .grow-row { margin-top: 8px; }
+.bg-remove .grow-range { width: 100%; accent-color: var(--amber); }
+.bg-remove .refine-row { flex-wrap: wrap; gap: 6px; }
+.bg-remove .refine-row .tool { flex: 1 1 auto; }
+.clip .wave-tile canvas.wave { transform-origin: 50% 50%; }
+
+/* (1.20) FIND SHORTS: the moments found, ranked, as cards */
+.shorts-dlg { min-width: 560px; }
+.shorts-list { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow: auto; margin-top: 8px; }
+.short-card { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel-2); }
+.short-card.off { opacity: 0.5; }
+.short-rank { font: 700 20px/1 inherit; color: var(--amber); min-width: 22px; text-align: center; padding-top: 3px; }
+.short-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.short-top { display: flex; gap: 8px; align-items: center; }
+.short-title { flex: 1; font-weight: 600; }
+.short-meta { display: flex; gap: 10px; align-items: center; font-size: 11px; color: var(--text-dim); }
+.short-score { width: 70px; height: 5px; border-radius: 3px; background: rgba(255,255,255,0.1); overflow: hidden; }
+.short-score i { display: block; height: 100%; background: var(--amber); }
+.short-text { margin: 0; font-size: 12px; color: var(--text-dim); line-height: 1.4; }
+.short-play { align-self: center; }
+
+/* (1.21) ready-made animations, at the top of Graphics: a picture each, click to add */
+.anim-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.anim-head { grid-column: 1 / -1; font: 700 11px/1 var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-dim, #9c988f); padding: 2px 2px 0; }
+.anim-tile { display: flex; flex-direction: column; gap: 5px; padding: 5px; border-radius: 8px; border: 1px solid rgba(255,255,255,.1); background: rgba(0,0,0,.25); cursor: pointer; text-align: left; }
+.anim-tile img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 5px; display: block; background: #1d2733; }
+.anim-tile span { font: 600 12px/1.25 var(--font); color: var(--ink, #e9e6df); text-transform: none; letter-spacing: 0; }
+.anim-tile:hover { border-color: var(--amber, #ffb02a); }
+.anim-file { grid-column: 1 / -1; justify-self: start; background: none; border: 0; box-shadow: none; padding: 2px; color: var(--ink-dim, #9c988f); font: 500 12px var(--font); text-decoration: underline; cursor: pointer; text-transform: none; letter-spacing: 0; }
+.anim-busy { color: var(--amber, #ffb02a); }
+
+/* (1.21) New recording: two windows, side by side — the switch beside "What to record", ① and ② on the picked windows */
+.rec-what { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
+.rec-two-note { margin: 0 0 8px; }
+.src { position: relative; }
+.src[data-n]::after { content: attr(data-n); position: absolute; top: 8px; left: 8px; min-width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  background: var(--red, #e0402a); color: #fff; font: 700 22px/1 var(--font); box-shadow: 0 2px 8px rgba(0,0,0,.6); }
+
+/* (1.21) the versus video: its setup in New recording, and who won each round */
+.vs-setup .vs-rounds { width: 100%; min-height: 84px; resize: vertical; font: 13px/1.4 var(--font); }
+.vs-cols { display: inline-flex; align-items: center; gap: 8px; }
+.vs-cols input[type=color] { width: 40px; height: 28px; padding: 0; border: 1px solid #000; border-radius: 6px; }
+.vs-dialog { display: flex; flex-direction: column; gap: 12px; min-width: 620px; }
+.vs-sides { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; }
+.vs-swap { white-space: nowrap; }
+.vs-overall { gap: 10px; flex-wrap: wrap; }
+.vs-win button { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vs-sides .row { gap: 8px; }
+.vs-sides input[type=text] { flex: 1; min-width: 0; }
+.vs-sides input[type=color] { width: 36px; height: 28px; padding: 0; border: 1px solid #000; border-radius: 6px; }
+.vs-rows { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; }
+.vs-row { display: grid; grid-template-columns: 26px 1fr 64px 40px auto 28px; align-items: center; gap: 10px; }
+.vs-start { width: 64px; text-align: center; font-variant-numeric: tabular-nums; }
+.vs-start:disabled { opacity: .55; }
+.vs-add { align-self: flex-start; margin-top: 4px; }
+.vs-n { font: 800 15px var(--font); color: var(--amber, #ffb02a); text-align: center; }
+.vs-len { font-size: 11px; color: #9c988f; text-align: right; }
+.vs-pick button { min-width: 92px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-count { flex: none; }
+/* (1.21) a versus piece selected: its winners, swap and repair, at the top of the inspector */
+.vs-panel { margin: 8px 10px 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255,176,42,.08); border: 1px solid rgba(255,176,42,.35); display: flex; flex-direction: column; gap: 6px; }
+.vs-join { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid rgba(255,176,42,.3); }
+.vs-join .tool { align-self: flex-start; }
+.vs-panel-head { display: flex; flex-direction: column; gap: 2px; }
+.vs-panel-head b { font: 800 13px var(--font); letter-spacing: .04em; color: var(--amber, #ffb02a); text-transform: uppercase; }
+.vs-score-now { font: 700 12px var(--font); font-variant-numeric: tabular-nums; color: #e9e4d8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vs-panel .vs-prow { display: flex; flex-direction: column; align-items: stretch; gap: 3px; }
+.vs-prow > label { width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.vs-prow .seg { display: flex; }
+.vs-prow .seg button { flex: 1; min-width: 0; padding: 0 6px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vs-panel .btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.slot-fit { gap: 8px; margin-top: 6px; }
+.vs-side { padding: 8px 12px; }
+.vs-side-seg { display: flex; }
+.vs-side-seg button { flex: 1; }
+.slot-fit .seg button { padding: 0 10px; font-size: 11px; }
+.rec-count button { padding: 0 18px; height: 34px; font-size: 12px; white-space: nowrap; }
+.help-open { margin-left: 12px; vertical-align: middle; }
+
+/* (1.22) the versus round key: amber so it's found */
+#toolstrip .vs-round-key { color: #ffb02a; }
+.vs-panel .vs-fix { margin: 2px 0 4px; }
+.vs-panel .vs-fix .hw.amber { font-weight: 800; }
+.vs-prow-head { display: flex; align-items: center; gap: 6px; }
+.vs-prow-head label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.vs-prow-head .vs-del { flex: none; width: 22px; height: 20px; padding: 0; line-height: 18px; }

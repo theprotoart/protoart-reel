@@ -50,7 +50,10 @@ export function initSimple(app) {
   const btns = steps.map(s => el('button', { class: 'g-step', onclick: s.go }, el('i', { text: String(s.n) }), el('b', { text: s.t })));
   const hint = el('span', { class: 'g-hint' });
   const close = el('button', { class: 'g-x', text: 'FULL ▸', title: 'Show every tool and hide this guide (switch back with SIMPLE in the top bar)', onclick: () => setUiMode('full') });
-  guide.append(...btns.flatMap((b, i) => (i ? [el('span', { class: 'g-arrow', text: '→' }), b] : [b])), hint, close);
+  // (1.16) the parts put together for a voice-over (shown when there are parts), and the way back once they are
+  const vo = el('button', { class: 'hw role-vo g-vo hidden', text: '▣ PUT PARTS TOGETHER', title: 'A compound clip: the parts you kept, end to end in one nested clip on a new track; the other tracks hidden and muted. Nothing original is changed (⌘Z or SHOW THE ORIGINAL TRACKS brings it back)', onclick: () => app.cmd('assemble-parts') });
+  const back = el('button', { class: 'hw g-vo hidden', text: '↩ SHOW THE ORIGINAL TRACKS', title: 'Show and hear your original tracks again (the parts’ tracks are hidden and muted, not deleted)', onclick: () => app.cmd('show-originals') });
+  guide.append(...btns.flatMap((b, i) => (i ? [el('span', { class: 'g-arrow', text: '→' }), b] : [b])), hint, vo, back, close);
   let last = '';
   const update = () => {
     const d = app.doc;
@@ -62,8 +65,11 @@ export function initSimple(app) {
       : !onTimeline ? 'Drag your video from the left onto the timeline below.'
       : reviewing ? 'Watch the result. Keep it, change anything, or try another, then EXPORT.'
       : marking ? `Drag across the timeline over each part you want to keep (green). Drag a green edge to make a part longer or shorter, or drag inside it to move it. Grey parts are left out.${parts ? ` ${parts} part${parts === 1 ? '' : 's'} so far: click ⚡ AUTO EDIT when you’re done.` : ''}`
-      : parts ? `${parts} part${parts === 1 ? '' : 's'} kept (green). Click ⚡ AUTO EDIT to blend ${parts === 1 ? 'it' : 'them'} into a finished video, or PICK PARTS to add more.`
+      : d.assembled ? 'Your parts play end to end on their own tracks; the rest are hidden and muted. Record on the Voice-over track (INSERT ▾ › Voice-over), or show the original tracks again.'
+      : parts ? `${parts} part${parts === 1 ? '' : 's'} kept (green). Click ⚡ AUTO EDIT to blend ${parts === 1 ? 'it' : 'them'} into a finished video, 🎙 put ${parts === 1 ? 'it' : 'them'} together for a voice-over, or PICK PARTS to add more.`
       : 'Optional: click PICK PARTS and drag over the parts of the video you want to use. Or skip it: ⚡ AUTO EDIT uses the whole video. You can also cut by hand (click a clip, S splits, Delete removes).';
+    vo.classList.toggle('hidden', !parts || marking || reviewing);
+    back.classList.toggle('hidden', !d.assembled);
     const key = at + text;
     if (key === last) return;
     last = key;

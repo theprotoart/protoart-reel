@@ -1,6 +1,7 @@
 // Media library: everything recorded or added to the project; drag onto the timeline. Search and a
 // kind filter on top; right-click (or the ⋯ on an item) for rename, replace file, show in Finder,
 // select the clips that use it, add to the Global Library, and remove.
+import { allClips } from './lib/nest.js';
 import { cleanCopy } from './picturefix.js';
 import { soundRoleOf } from './lib/soundrole.js';
 import { ROLES as SOUND_ROLES, ROLE_ORDER, nextRole } from './lib/automix.js';
@@ -8,6 +9,7 @@ import { el, $, toast, popMenu, promptText, chime, flashDone } from './ui.js';
 import { fmtTime } from './model.js';
 import { posterFor } from './peaks.js';
 import { openPresetBrowser, PRESET_PAGES } from './fxlibrary.js';
+import { openCharacters } from './characters.js';
 
 const ICON = { video: '▶', audio: '♪', image: '▣' };
 const ROLE = { screen: 'SCREEN', camera: 'CAMERA', mic: 'MIC', system: 'COMPUTER', app: 'APP', ai: 'AI', import: '', global: 'GLOBAL' };
@@ -35,9 +37,10 @@ export class Library {
     // CapCut-style: MEDIA and the presets share this panel. Pick a tab; drag anything from it onto the timeline.
     this.presetPage = null;
     this.presetHost = el('div', { class: 'lib-presets hidden' });
-    const SHORT = { fav: '★ FAVS', title: 'TITLES', trans: 'TRANSITIONS', cut: 'CUTS', element: 'GRAPHICS', motion: 'MOTION', sound: 'SOUNDS', style: 'STYLES', film: 'FILM', auto: 'AUTO' };
+    const SHORT = { fav: '★ FAVS', title: 'TITLES', trans: 'TRANSITIONS', cut: 'CUTS', anim: 'ANIMATIONS', element: 'GRAPHICS', motion: 'MOTION', sound: 'SOUNDS', style: 'STYLES', film: 'FILM', auto: 'AUTO' };
     this.tabs = el('div', { class: 'lib-tabs', role: 'tablist' },
       el('button', { class: 'lib-tab on', 'data-k': 'media', text: 'MEDIA', title: 'Your recordings, videos, pictures and sound', onclick: () => this.showPresets(null) }),
+      el('button', { class: 'lib-tab lib-tab-char', 'data-k': 'char', text: '☺ CHARACTER', title: 'CHARACTER: poses for talking-head videos. Click one to put it in at the playhead', onclick: () => this.showPresets('char') }),
       ...PRESET_PAGES.map(([k, label]) => el('button', { class: 'lib-tab', 'data-k': k, text: SHORT[k] || label, title: `${label}: click one to use it, or drag it onto the timeline`, onclick: () => this.showPresets(k) })));
     head.after(this.tabs);
     lib.append(this.presetHost);
@@ -78,8 +81,9 @@ export class Library {
     lib.classList.toggle('presets', !!page);
     for (const n of [this.tools, this.list, lib.querySelector('.lib-hint')]) n?.classList.toggle('hidden', !!page);
     this.presetHost.classList.toggle('hidden', !page);
-    lib.querySelector('.panel-head .engr').textContent = page ? 'PRESETS' : 'MEDIA';
-    if (page) openPresetBrowser(this.app, page, this.presetHost);
+    lib.querySelector('.panel-head .engr').textContent = page === 'char' ? 'CHARACTER' : page ? 'PRESETS' : 'MEDIA';
+    if (page === 'char') openCharacters(this.app, this.presetHost);
+    else if (page) openPresetBrowser(this.app, page, this.presetHost);
     else this.presetHost.replaceChildren();
   }
 
@@ -96,7 +100,7 @@ export class Library {
       this.list.append(el('div', { class: 'note', style: { gridColumn: '1 / -1' }, text: 'No media yet. Press REC to record your screen, ADD MEDIA, or make a picture with AI IMAGE.' }));
       return;
     }
-    const usedSet = new Set(doc.clips.map(c => c.media));
+    const usedSet = new Set(allClips(doc).flatMap(c => [c.media, c.cutoutFrom].filter(Boolean))); // (1.16) nested clips' too
     const uses = new Map(); for (const c of doc.clips) if (c.media) uses.set(c.media, (uses.get(c.media) || 0) + 1);
     const visible = m => !m.hidden && !(m.sfx && !usedSet.has(m.id)); // reversed copies live in their clips; Reel's own sound effects show while used
     const shown = doc.media.filter(m => visible(m)

@@ -13,17 +13,30 @@ function peaksWorker() {
 }
 
 export function peaksFor(app, m) {
-  const key = app.token + '/' + m.file;
+  // (1.23) keyed by the file and its length: a take recorded again under a name used before (a thrown-away
+  // Voice-over 1, then a new Voice-over 1) would otherwise show the old, shorter waveform: silent-looking but audible
+  const ver = m.duration ? (+m.duration).toFixed(2) : '';
+  const key = app.token + '/' + m.file + '#' + ver;
   if (!peakCache.has(key)) {
     // the Rust core first (it reads the file itself); the worker when it can't
-    peakCache.set(key, coreAnalysis(app, m.file).then(r => r ? { rate: 100, data: r.peaks } : new Promise(resolve => {
+    const p = coreAnalysis(app, m.file, ver).then(r => r ? { rate: 100, data: r.peaks } : new Promise(resolve => {
       const id = seq++;
       waiting.set(id, resolve);
       peaksWorker().postMessage({ id, url: `app://reel/m/${app.token}/${encodeURIComponent(m.file)}`, file: m.file });
-    })));
+    }));
+    peakCache.set(key, p);
+    // read while the file was still being written (shorter than the media): read it again next time (twice at most)
+    p.then(pk => {
+      const want = (m.duration || 0) * 100, got = pk?.data?.length || 0;
+      if (want && got && got < want * 0.9 - 20 && (short.get(key) || 0) < 2) {
+        short.set(key, (short.get(key) || 0) + 1);
+        setTimeout(() => { if (peakCache.get(key) === p) { peakCache.delete(key); forgetCoreAnalysis(app, m.file); app.timeline?.render?.(); } }, 1500);
+      }
+    }).catch(() => {});
   }
   return peakCache.get(key);
 }
+const short = new Map();
 
 export function posterFor(app, m, w = 160, h = 90) {
   const key = app.token + '/' + m.file;
@@ -58,4 +71,4 @@ export function posterFor(app, m, w = 160, h = 90) {
   return posterCache.get(key);
 }
 
-export function forget(app, m) { const key = app.token + '/' + m.file; peakCache.delete(key); posterCache.delete(key); forgetCoreAnalysis(app, m.file); }
+export function forget(app, m) { const key = app.token + '/' + m.file; for (const k of [...peakCache.keys()]) if (k.startsWith(key + '#')) peakCache.delete(k); posterCache.delete(key); forgetCoreAnalysis(app, m.file); }

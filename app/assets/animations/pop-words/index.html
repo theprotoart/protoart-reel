@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Words pop in</title>
+<meta name="description" content="A big line of words, popping in one at a time. The last word is in your colour.">
+<meta name="reel-order" content="3">
+<script type="application/json" id="reel-fields">{
+  "words": { "label": "Words", "value": "This changes everything" },
+  "color": { "label": "Colour", "type": "color", "value": "#ffd60a" }
+}</script>
+<style>
+  html, body { margin: 0; background: transparent; }
+  #stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; display: flex; align-items: center; justify-content: center;
+    font-family: "Avenir Next Condensed", "Impact", "Helvetica Neue", system-ui, sans-serif; }
+  .line { max-width: 1700px; text-align: center; color: #fff; font-size: 150px; font-weight: 900; line-height: 1.05; text-transform: uppercase; text-shadow: 0 10px 40px rgba(0,0,0,.6); }
+  .w { display: inline-block; margin: 0 18px; opacity: 0; animation: pop 0.45s cubic-bezier(.2, 1.6, .4, 1) forwards; }
+  .w.last { color: var(--color); }
+  @keyframes pop { from { opacity: 0; transform: translateY(60px) scale(0.4) rotate(-6deg); } to { opacity: 1; transform: none; } }
+</style></head>
+<body><div id="stage" data-composition-id="Words pop in" data-width="1920" data-height="1080">
+  <div class="line" id="line"><span data-field="words" hidden>This changes everything</span></div>
+</div>
+<script>
+  // each word its own piece, coming in after the one before
+  window.__reelApply = f => {
+    const line = document.getElementById('line'), words = String(f.words || '').split(/\s+/).filter(Boolean).slice(0, 14);
+    line.replaceChildren(...words.map((w, i) => { const s = document.createElement('span'); s.className = 'w' + (i === words.length - 1 ? ' last' : ''); s.textContent = w; s.style.animationDelay = (0.15 + i * 0.22) + 's'; return s; }));
+  };
+  window.__reelApply({ words: document.querySelector('[data-field="words"]').textContent });
+</script>
+</body></html>

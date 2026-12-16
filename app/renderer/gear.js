@@ -131,6 +131,22 @@ export function screw(size = 13, angle = Math.random() * 90) {
 }
 
 /** Screws in the four corners of a plate (the host must be position: relative). */
+/** (1.12) Screws drawn into an element's background instead of as pinned elements: for the title bar's logo plate,
+ * whose pinned screws made it a positioned box, and Electron left positioned boxes out of the window's drag area
+ * (the plate couldn't be used to move the window). Sets --screws and --screw-pos for the CSS to put under its own
+ * background. */
+export function screwBackground(host, size = 7, inset = 3) {
+  const one = () => {
+    const r = size / 2, arm = size * 0.31, t = size * 0.075, a = Math.random() * 90, w = size + 2;
+    const cross = `<rect x="${r - arm}" y="${r - t}" width="${arm * 2}" height="${t * 2}" rx="${t}"/><rect x="${r - t}" y="${r - arm}" width="${t * 2}" height="${arm * 2}" rx="${t}"/>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${w}" viewBox="0 0 ${w} ${w}"><defs><radialGradient id="g" cx="32%" cy="28%" r="80%"><stop offset="0" stop-color="#f6f6f6"/><stop offset=".55" stop-color="#a6a6a8"/><stop offset="1" stop-color="#5c5c5e"/></radialGradient></defs><circle cx="${r + 1.2}" cy="${r + 1.7}" r="${r}" fill="rgba(0,0,0,.5)"/><circle cx="${r}" cy="${r}" r="${r - 0.3}" fill="url(#g)" stroke="rgba(0,0,0,.4)" stroke-width=".7"/><g transform="rotate(${a} ${r} ${r})"><g fill="rgba(255,255,255,.5)" transform="translate(.5 .8)">${cross}</g><g fill="#373738">${cross}</g></g></svg>`;
+    return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+  };
+  host.style.setProperty('--screws', [one(), one(), one(), one()].join(', '));
+  host.style.setProperty('--screw-pos', `left ${inset}px top ${inset}px, right ${inset}px top ${inset}px, left ${inset}px bottom ${inset}px, right ${inset}px bottom ${inset}px`);
+  return host;
+}
+
 export function screwCorners(host, size = 11, inset = 6) {
   for (const [x, y] of [['left', 'top'], ['right', 'top'], ['left', 'bottom'], ['right', 'bottom']]) {
     const s = screw(size);

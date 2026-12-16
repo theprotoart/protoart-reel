@@ -14,7 +14,7 @@ const even = v => Math.max(2, Math.round(v / 2) * 2);
  * (body: the vexport job after its first line, for reel-core, with each source's descriptor numbered 3, 4…), or
  * { why, at } (the first frame it can't do and why).
  */
-export function videoJob(doc, from, to, W, H, fps, { maxSources = 48, cursor = null, samples = 1, luts = null } = {}) {
+export function videoJob(doc, from, to, W, H, fps, { maxSources = 48, maxBytes = 3 * 2 ** 30, cursor = null, samples = 1, luts = null } = {}) {
   samples = Math.max(1, Math.min(8, samples | 0));
   const start = Math.max(0, from || 0), end = Math.min(docDuration(doc), to ?? Infinity);
   const frames = Math.max(1, Math.round((end - start) * fps));
@@ -63,24 +63,31 @@ export function videoJob(doc, from, to, W, H, fps, { maxSources = 48, cursor = n
   // each part's clips are read by their own decoders (no more than maxSources at once), and a new part starts where
   // the next frame would need more, or where a clip plays backwards or repeats (a decoder reads forwards only). The
   // core runs the parts one after another into the same encoder, so it's still one export.
-  let bg = null, ink = false, blur = false, fx14 = false, fx15 = false, fx16 = false;
+  let bg = null, ink = false, blur = false, fx14 = false, fx15 = false, fx16 = false, fx20 = false, fx21 = false;
   const parts = [];
   let part = null;
   const u32to = (pt, v) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); pt.chunks.push(b); pt.total += 4; };
   const f64to = (pt, v) => { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, +v, true); pt.chunks.push(b); pt.total += 8; };
-  const newPart = fi => { part = { first: fi, frames: 0, sources: [], srcOf: new Map(), chunks: [], total: 0, overlays: [], sent: new Map() }; parts.push(part); };
+  const newPart = fi => { part = { first: fi, frames: 0, sources: [], srcOf: new Map(), chunks: [], total: 0, overlays: [], sent: new Map(), bytes: 0 }; parts.push(part); };
+  // (1.15) what a clip's decoder costs in memory while a part runs: its pictures in the decoder, on the way and in the
+  // core, about 8 of them; a part's decoders stay within maxBytes (3 GB) so a long 4K edit can't fill the Mac's memory
+  const COST = 8 * 4;
+  const costOf = l => { const m = doc.media.find(x => x.id === l.media); const z = m ? size(m) : { w: 1920, h: 1080 }; return COST * Math.max(1, z.w) * Math.max(1, z.h); };
   // what frame-sample i needs: new sources, and whether one goes backwards (in the current part)
   const needs = (pt, p) => {
-    let add = 0, back = false;
+    let add = 0, back = false, bytes = 0;
+    const seen = new Set();
     for (const l of p.layers) {
       if (l.fill || l.ink || l.slot != null) continue;
       for (const key of l.grade?.matte ? [l.clip, l.clip + '#matte'] : [l.clip]) {
         const s0 = pt.srcOf.get(key);
-        if (s0 == null) add++; else if (l.st < pt.sources[s0].to - 1e-6) back = true;
+        if (s0 == null) { if (!seen.has(key)) { seen.add(key); add++; bytes += costOf(l); } }
+        else if (l.st < pt.sources[s0].to - 1e-6) back = true;
       }
     }
-    return { add, back };
+    return { add, back, bytes };
   };
+  const over = (pt, add, bytes) => pt.sources.length + add > maxSources || (pt.bytes + bytes > maxBytes && pt.sources.length + add > 1);
   const editorFrame = (pt, fi) => { u32to(pt, 0); u32to(pt, 0); pt.chunks.push(Uint8Array.of(1)); pt.total += 1; pt.overlays.push(fi); }; // no layers: the editor's picture is all of it
   for (let f = 0; f < frames; f++) {
     // the plans of this frame's moments (one, or the motion blur's samples)
@@ -95,13 +102,13 @@ export function videoJob(doc, from, to, W, H, fps, { maxSources = 48, cursor = n
     // does it fit the part as it is? If not, a new part starts with this frame
     if (!part) newPart(f * samples);
     {
-      let add = 0, back = false;
-      for (const { p } of at) if (p) { const n = needs(part, p); add += n.add; back ||= n.back; }
-      if ((back || part.sources.length + add > maxSources) && part.frames > 0) { newPart(f * samples); if (back) part.byBack = true; }
+      let add = 0, back = false, bytes = 0;
+      for (const { p } of at) if (p) { const n = needs(part, p); add += n.add; back ||= n.back; bytes += n.bytes; }
+      if ((back || over(part, add, bytes)) && part.frames > 0) { newPart(f * samples); if (back) part.byBack = true; }
       // still too many for a part of its own (more clips at once than any decoder count): the editor draws it
-      let add2 = 0;
-      for (const { p } of at) if (p) add2 += needs(part, p).add;
-      if (part.sources.length + add2 > maxSources) for (const x of at) if (x.p) { whole.set(x.fi, 'too many clips at once'); x.p = null; }
+      let add2 = 0, bytes2 = 0;
+      for (const { p } of at) if (p) { const n = needs(part, p); add2 += n.add; bytes2 += n.bytes; }
+      if (over(part, add2, bytes2)) for (const x of at) if (x.p) { whole.set(x.fi, 'too many clips at once'); x.p = null; }
     }
     part.frames++;
     for (const { fi, p } of at) {
@@ -112,10 +119,12 @@ export function videoJob(doc, from, to, W, H, fps, { maxSources = 48, cursor = n
       fx14 ||= !!p.needs14;
       fx15 ||= !!p.needs15;
       fx16 ||= !!p.needs16;
+      fx20 ||= !!p.needs20;
+      fx21 ||= !!p.needs21;
       const uses = new Map();
       const src = (key, file, st, w, h) => {
         let s = part.srcOf.get(key);
-        if (s == null) { s = part.sources.length; part.sources.push({ clip: key, file, from: st, to: st, w, h }); part.srcOf.set(key, s); }
+        if (s == null) { s = part.sources.length; part.sources.push({ clip: key, file, from: st, to: st, w, h }); part.srcOf.set(key, s); part.bytes += COST * w * h; }
         part.sources[s].to = Math.max(part.sources[s].to, st);
         uses.set(s, st);
         return s;
@@ -161,6 +170,6 @@ export function videoJob(doc, from, to, W, H, fps, { maxSources = 48, cursor = n
   const sources = parts[0].sources, out = parts[0].body, overlays = parts.flatMap(pt => pt.overlays);
   // core: the oldest core that can draw it (a blurring call-out or a transition's shape: 1.13)
   const editor = [...whole.keys()].sort((a, b) => a - b);
-  return { frames, sources, body: out, parts: parts.map(pt => ({ frames: pt.frames, sources: pt.sources, body: pt.body, overlays: pt.overlays })), ink, overlays, times: plans, from: start, fps, luts, core: fx16 ? 16 : fx15 ? 15 : fx14 ? 14 : blur || samples > 1 ? 13 : 12,
+  return { frames, sources, body: out, parts: parts.map(pt => ({ frames: pt.frames, sources: pt.sources, body: pt.body, overlays: pt.overlays })), ink, overlays, times: plans, from: start, fps, luts, core: fx21 ? 21 : fx20 ? 20 : fx16 ? 16 : fx15 ? 15 : fx14 ? 14 : blur || samples > 1 ? 13 : 12,
     whole: editor, wholeWhy: editor.length ? [...new Set(whole.values())] : [] };
 }

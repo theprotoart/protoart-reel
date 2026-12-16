@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Step title</title>
+<meta name="description" content="A step number and its title slide in, a line draws under them.">
+<meta name="reel-order" content="1">
+<script type="application/json" id="reel-fields">{
+  "step": { "label": "Step", "value": "STEP 3" },
+  "title": { "label": "Title", "value": "Pick the sampler" },
+  "color": { "label": "Colour", "type": "color", "value": "#ffb02a" }
+}</script>
+<style>
+  html, body { margin: 0; background: transparent; }
+  #stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; font-family: "Avenir Next", "Helvetica Neue", system-ui, sans-serif; }
+  .box { position: absolute; left: 140px; top: 720px; }
+  .step { display: inline-block; padding: 14px 30px; border-radius: 18px; background: var(--color); color: #111; font-weight: 900; font-size: 46px; letter-spacing: 6px;
+    animation: pop 0.5s cubic-bezier(.2, 1.4, .4, 1) both; }
+  .title { margin-top: 22px; color: #fff; font-weight: 900; font-size: 110px; text-shadow: 0 8px 30px rgba(0,0,0,.55); clip-path: inset(0 100% 0 0);
+    animation: wipe 0.8s 0.25s cubic-bezier(.6, 0, .2, 1) both; }
+  .line { height: 14px; width: 0; margin-top: 10px; border-radius: 7px; background: var(--color); animation: grow 0.6s 0.85s ease-out both; }
+  @keyframes pop { from { transform: scale(0); } to { transform: scale(1); } }
+  @keyframes wipe { to { clip-path: inset(0 0 0 0); } }
+  @keyframes grow { to { width: 520px; } }
+</style></head>
+<body><div id="stage" data-composition-id="Step title" data-width="1920" data-height="1080">
+  <div class="box"><div class="step" data-field="step">STEP 3</div><div class="title" data-field="title">Pick the sampler</div><div class="line"></div></div>
+</div></body></html>

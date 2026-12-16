@@ -64,12 +64,17 @@ export async function cleanCopy(app, m, onProgress) {
     app.setDirty(true);
     app.player.reloadMedia(live.id);
     chime();
-    toast(`✓ “${m.name}”: the preview now plays its clean copy. Export still uses the original.`, 6000);
+    const sk = r.rescued ? Number(r.skipped) || 0 : 0;
+    toast(r.rescued
+      ? `✓ “${m.name}” was damaged; Reel rescued every frame macOS could read${sk >= 0.05 ? ` and skipped ${sk < 10 ? sk.toFixed(1) : Math.round(sk)} s it couldn’t (the preview holds the picture there)` : ''}. The preview plays this copy now.${sk >= 0.05 ? ' An export still reads the original, so it may stop at the damaged part: replace the file with a repaired copy for that (media panel › right-click › Replace file…).' : ''}`
+      : `✓ “${m.name}”: the preview now plays its clean copy. Export still uses the original.`, r.rescued ? 14000 : 6000);
     return true;
   } catch (e) {
+    // (1.16) so 🩺 Check & repair lists it (it said NOTHING TO REPAIR while this one couldn't be fixed)
+    trouble.set(m.id, 'proxy');
     const old = /unknown kind/i.test(e.message), broken = /decode/i.test(e.message);
     toast(old ? 'Reel’s helper needs rebuilding for this: run “Build ProtoArt Reel”, open Reel again and try once more.'
-      : broken ? `“${m.name}” is damaged: macOS itself can’t read its picture, so it can’t make a copy either. The sound and the rest of the project are fine. Replace it with a repaired copy (media panel › right-click › Replace file…); a proxy named “<file> proxy.mp4” in the media folder is used for the preview.`
+      : broken || /too damaged/i.test(e.message) ? `“${m.name}” is too damaged for macOS to read any of its picture, so Reel can’t make a preview copy. The sound and the rest of the project are fine. If you have the recording somewhere else (or a repaired copy), use media panel › right-click › Replace file… to swap it in.`
       : `Couldn’t make a clean copy of “${m.name}”: ${e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 10000);
     return false;
   } finally { busy.delete(m.id); off?.(); }

@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Timeline</title>
+<style>html, body { margin: 0; background: transparent; } #box { position: absolute; top: 40px; width: 80px; height: 80px; background: #2a7cff; }</style></head>
+<body>
+<div id="stage" data-composition-id="move" data-width="400" data-height="200">
+  <div id="box" class="clip" data-start="0" data-duration="2"></div>
+</div>
+<script>
+  // a paused timeline the way a HyperFrames scene registers one (seek / duration / pause), without GSAP
+  const box = document.getElementById('box');
+  const tl = { t: 0, pause() {}, duration() { return 2; }, seek(t) { this.t = t; box.style.left = (t / 2 * 300) + 'px'; } };
+  window.__timelines = { move: tl };
+  tl.seek(0);
+</script>
+</body></html>

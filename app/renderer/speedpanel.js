@@ -1,6 +1,7 @@
 // The clip speed panel (click a clip's speed badge), like ScreenFlow's clip inspector: a duration field, a speed
 // slider with a % field, preset speeds, and switches that stay lit for keep pitch, reverse and locked. It floats
 // over the editor and changes play live; it follows the clip through undo and closes if the clip goes.
+// (1.12) PITCH: the sound up or down in semitones on its own, its speed and length unchanged.
 import { el } from './ui.js';
 import { setSpeed, mediaById } from './model.js';
 
@@ -25,6 +26,10 @@ export function openSpeedPanel(app, clipId, x, y) {
   const rev = sw('PLAY CLIP IN REVERSE', 'Plays the clip backwards');
   const lock = sw('LOCKED', 'A locked clip can’t be moved, trimmed or deleted by accident');
   const src = el('div', { class: 'sp-src' });
+  const hasSound = !!(m && (m.kind === 'audio' || m.hasAudio));
+  const pSlider = el('input', { type: 'range', min: -12, max: 12, step: 0.5, title: 'Pitch in semitones: up or down without changing the speed. Double-click for 0' });
+  const pNum = el('input', { type: 'number', min: -24, max: 24, step: 0.5, class: 'sp-pct', title: 'Semitones (12 = an octave)' });
+  const pChips = el('div', { class: 'sp-chips' }, ...[-12, -5, -2, -1, 0, 1, 2, 5, 12].map(v => el('button', { type: 'button', 'data-v': v, text: v === 0 ? '0' : `${v > 0 ? '+' : ''}${v}`, title: v === 0 ? 'Original pitch' : `${Math.abs(v)} semitone${Math.abs(v) === 1 ? '' : 's'} ${v > 0 ? 'up' : 'down'}${Math.abs(v) === 12 ? ' (an octave)' : ''}` })));
 
   const show = () => {
     c = get(); if (!c) { box.remove(); return; }
@@ -37,7 +42,26 @@ export function openSpeedPanel(app, clipId, x, y) {
     rev.classList.toggle('on', !!c.reversed);
     lock.classList.toggle('on', !!c.locked);
     src.textContent = `Source duration: ${srcDur().toFixed(2)} s`;
+    const pv = Number(c.audio?.pitch) || 0;
+    if (document.activeElement !== pNum) pNum.value = String(pv);
+    pSlider.value = String(Math.max(-12, Math.min(12, pv)));
+    for (const b of pChips.children) b.classList.toggle('on', Math.abs(Number(b.dataset.v) - pv) < 1e-3);
   };
+  // the pitch on its own (semitones): live while dragging, one undo step for the drag
+  const setPitch = (v, live) => {
+    const k = get(); if (!k || k.locked) return;
+    v = Math.round(Math.max(-24, Math.min(24, Number(v) || 0)) * 2) / 2;
+    const put = kk => { kk.audio = { ...(kk.audio || {}) }; if (v) kk.audio.pitch = v; else delete kk.audio.pitch; };
+    if (live) { put(k); app.changed({ light: true, keepInspector: true }); }
+    else app.commit(d => { const kk = d.clips.find(q => q.id === clipId); if (kk) put(kk); }, { keepInspector: true });
+    show();
+  };
+  let pDrag = false;
+  pSlider.addEventListener('input', () => { if (!pDrag) { pDrag = true; app.beginChange(); } setPitch(pSlider.value, true); });
+  pSlider.addEventListener('change', () => { if (pDrag) { pDrag = false; app.endChange({ keepInspector: true }); } });
+  pSlider.addEventListener('dblclick', () => setPitch(0, false));
+  pNum.addEventListener('change', () => setPitch(pNum.value, false));
+  for (const b of pChips.children) b.addEventListener('click', () => setPitch(b.dataset.v, false));
   const apply = (v, live) => {
     const k = get(); if (!k || k.locked) return;
     v = Math.min(MAX, Math.max(MIN, v));
@@ -57,14 +81,16 @@ export function openSpeedPanel(app, clipId, x, y) {
   lock.addEventListener('click', () => { app.commit(d => { const k = d.clips.find(q => q.id === clipId); if (k) k.locked = !k.locked; }, { keepInspector: true }); show(); });
 
   const close = el('button', { class: 'mini', text: '×', title: 'Close', onclick: () => box.remove() });
-  const head = el('div', { class: 'fx-ed-head' }, el('b', { text: `CLIP SPEED — ${c.name || m?.name || 'clip'}` }), close);
+  const head = el('div', { class: 'fx-ed-head' }, el('b', { text: `CLIP SPEED${hasSound ? ' & PITCH' : ''} — ${c.name || m?.name || 'clip'}` }), close);
   const row = (label, ...kids) => el('div', { class: 'row' }, el('label', { text: label }), ...kids);
   const box = el('div', { class: 'fx-editor speed-pop' }, head,
     el('div', { class: 'fx-ed-body' },
       row('Duration', dur, el('span', { class: 'note', text: 'secs' })),
       row('Speed', slider, pct, el('span', { class: 'note', text: '%' })),
-      chips, src, pitch, rev, lock),
-    el('p', { class: 'note', text: 'Drag the slider or type a speed or a length. Double-click the slider for 100%.' }));
+      chips, src,
+      ...(hasSound ? [row('Pitch', pSlider, pNum, el('span', { class: 'note', text: 'semitones' })), pChips] : []),
+      pitch, rev, lock),
+    el('p', { class: 'note', text: 'Drag the slider or type a speed or a length. Double-click the slider for 100%.' + (hasSound ? ' Pitch moves the sound up or down on its own (the speed stays); double-click it for 0.' : '') }));
   document.body.append(box);
   // near the badge, kept on screen
   const r = box.getBoundingClientRect();
@@ -79,6 +105,6 @@ export function openSpeedPanel(app, clipId, x, y) {
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
   });
   // follow undo / edits elsewhere
-  const timer = setInterval(() => { if (!document.body.contains(box)) { clearInterval(timer); return; } if (!get()) { box.remove(); return; } if (!dragging && document.activeElement !== pct && document.activeElement !== dur) show(); }, 400);
+  const timer = setInterval(() => { if (!document.body.contains(box)) { clearInterval(timer); return; } if (!get()) { box.remove(); return; } if (!dragging && !pDrag && document.activeElement !== pNum && document.activeElement !== pct && document.activeElement !== dur) show(); }, 400);
   show();
 }

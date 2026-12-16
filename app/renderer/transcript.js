@@ -4,7 +4,7 @@
 // allows; each media file is transcribed once and kept in the project.
 import { el, modal, toast } from './ui.js';
 import { deleteAllCaptions } from './textops.js';
-import { mediaById, removeRange, uid } from './model.js';
+import { mediaById, removeRange, uid, fmtTime } from './model.js';
 import { wordsOnTimeline, mergeWords, buildCaptions, fillerRanges, pauseRanges, cutRanges } from './lib/words.js';
 
 export { prefs as speechPrefs, savePrefs as saveSpeechPrefs };
@@ -92,9 +92,20 @@ export function trackSelect(doc, value) {
 }
 
 // ------------------------------------------------------------------ Auto Captions
-export async function autoCaptions(app) {
+/** (1.20) The span on the timeline a set of clips covers: [first start, last end]. */
+export const spanOf = (doc, ids) => {
+  const cs = doc.clips.filter(c => ids.includes(c.id));
+  return cs.length ? [Math.min(...cs.map(c => c.start)), Math.max(...cs.map(c => c.start + c.duration))] : null;
+};
+const clipsLabel = (doc, ids) => { const cs = doc.clips.filter(c => ids.includes(c.id)); return cs.length === 1 ? `“${cs[0].name || mediaById(doc, cs[0].media)?.name || 'this clip'}”` : `${cs.length} clips`; };
+
+/** Auto Captions for the whole edit, or (1.20, right-click a clip) just `clipIds`: only their sound is listened to,
+ *  and only the captions in their part of the timeline are replaced. */
+export async function autoCaptions(app, { clipIds = null } = {}) {
   const doc = app.doc; if (!doc) return;
   const p = prefs();
+  const span = clipIds ? spanOf(doc, clipIds) : null;
+  if (clipIds && !span) return;
   const lang = el('select', {}, ...LANGS.map(([v, t]) => el('option', { value: v, text: t, selected: v === p.locale })));
   const track = trackSelect(doc, p.track);
   const len = el('select', {}, ...[[32, 'Short (one line, fast)'], [64, 'Standard (two lines)'], [84, 'Long (two long lines)']].map(([v, t]) => el('option', { value: v, text: t, selected: Number(p.maxChars) === v })));
@@ -102,12 +113,14 @@ export async function autoCaptions(app) {
   const burn = el('input', { type: 'checkbox', checked: !!doc.captionStyle?.burn });
   const bar = el('div', { class: 'progress' }, el('i')), status = el('p', { class: 'note', text: '' });
   let busy = false;
-  const dlg = modal('Auto Captions', el('div', { class: 'newdoc' },
-    el('p', { class: 'note', text: 'Reel listens to the speech in your edit and writes timed captions. It runs on this Mac when the language allows (macOS speech recognition); the first time, macOS asks for permission.' }),
+  const dlg = modal(span ? `Captions for ${clipsLabel(doc, clipIds)}` : 'Auto Captions', el('div', { class: 'newdoc' },
+    el('p', { class: 'note', text: span
+      ? `Reel listens to ${clipsLabel(doc, clipIds)} (${fmtTime(span[0])} to ${fmtTime(span[1])}) and writes timed captions for that part only. It runs on this Mac.`
+      : 'Reel listens to the speech in your edit and writes timed captions. It runs on this Mac when the language allows (macOS speech recognition); the first time, macOS asks for permission.' }),
     el('div', { class: 'row' }, el('label', { text: 'Language' }), lang),
-    el('div', { class: 'row' }, el('label', { text: 'Listen to' }), track),
+    span ? null : el('div', { class: 'row' }, el('label', { text: 'Listen to' }), track),
     el('div', { class: 'row' }, el('label', { text: 'Caption length' }), len),
-    el('label', { class: 'row' }, replace, el('span', { text: 'Replace the captions already there' })),
+    el('label', { class: 'row' }, replace, el('span', { text: span ? 'Replace the captions already in this part' : 'Replace the captions already there' })),
     el('label', { class: 'row' }, burn, el('span', { text: 'Burn them into the video (otherwise they export as a captions file / track)' })),
     ...((doc.captions || []).length ? [el('div', { class: 'cap-all' },
       el('span', { text: `This video has ${doc.captions.length} caption${doc.captions.length === 1 ? '' : 's'} already.` }),
@@ -116,13 +129,15 @@ export async function autoCaptions(app) {
   [{ label: 'Cancel', onClick: c => c() }, { label: 'Make captions', cls: 'hw amber', onClick: async (close, btn) => {
     if (busy) return; busy = true; btn.disabled = true;
     const o = { locale: lang.value, track: track.value, maxChars: Number(len.value), replace: replace.checked };
-    savePrefs(o);
+    savePrefs(span ? { ...o, track: p.track } : o);
     try {
-      const words = await timelineWords(app, o, (t, v) => { status.textContent = t; bar.firstChild.style.width = Math.round(v * 100) + '%'; });
+      const words = await timelineWords(app, span ? { ...o, track: '', clipIds } : o, (t, v) => { status.textContent = t; bar.firstChild.style.width = Math.round(v * 100) + '%'; });
       if (!words.length) throw new Error('No speech was found.');
       const caps = buildCaptions(words, { maxChars: o.maxChars, lines: o.maxChars > 40 ? 2 : 1 }).map(c => ({ id: uid('cap'), ...c }));
       app.commit(d => {
-        d.captions = o.replace ? caps : [...(d.captions || []), ...caps].sort((a, b) => a.t - b.t);
+        // a part: the captions outside it stay as they are
+        const keep = !o.replace ? (d.captions || []) : span ? (d.captions || []).filter(x => x.t + (x.dur || 0) <= span[0] + 0.01 || x.t >= span[1] - 0.01) : [];
+        d.captions = [...keep, ...(span ? caps.filter(x => x.t < span[1] && x.t + (x.dur || 0) > span[0]) : caps)].sort((a, b) => a.t - b.t);
         if (burn.checked !== !!d.captionStyle?.burn) d.captionStyle = { ...(d.captionStyle || {}), burn: burn.checked };
       });
       app.showCaptionLane = true; app.timeline.render();

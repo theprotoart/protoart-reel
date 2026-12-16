@@ -68,7 +68,7 @@ export const sourceTime = (c, t) => (c.in || 0) + (c.retime ? mapAt(c.retime, t 
 export const sourceSpan = (c, d) => (c.retime ? mapAt(c.retime, d) : d * (c.speed || 1));
 /** The clip now starts d seconds later (trim, roll, split): its In moves on, and its time map is cut to match. */
 export function advanceStart(c, d) {
-  if (c.type === 'media') c.in = (c.in || 0) + sourceSpan(c, d);
+  if (c.type === 'media' || c.type === 'nest') c.in = (c.in || 0) + sourceSpan(c, d);
   if (c.retime) { c.retime = cutRetime(c.retime, d, c.duration).pts; c.speed = meanSpeed(c.retime); }
 }
 /** The clip now lasts dur seconds from its start (trim the end): its time map is cut or extended to match. */
@@ -453,10 +453,54 @@ export function isFree(doc, trackId, start, dur, ignore = []) {
   return true;
 }
 
+/** (1.12) Takes the transitions off a whole track: crossfades, transitions in and out, and the automatic ones (which
+ * don't come back: its cuts are marked as straight cuts). Returns how many clips changed. */
+export function clearTrackTransitions(doc, trackId) {
+  let n = 0;
+  for (const c of doc.clips) {
+    if (c.track !== trackId) continue;
+    const had = c.xfadeIn || c.xfadeOut || (c.transIn && c.transIn.type !== 'none') || (c.transOut && c.transOut.type !== 'none');
+    if (c.xfadeIn) c.hardCut = true;
+    delete c.xfadeIn; delete c.xfadeOut; delete c.xfAuto;
+    if (c.transIn) c.transIn = { ...c.transIn, type: 'none' };
+    if (c.transOut) c.transOut = { ...c.transOut, type: 'none' };
+    if (had) n++;
+  }
+  return n;
+}
+
+/** (1.12) Takes the picture effects off every clip on a track: looks and filters, colour levels, zooms and pans
+ * (actions), device frames, pointer effects, and rounded corners / shadows / borders (with their keyframes). Size,
+ * place, crop, flip, cut-outs and stabilizing stay (they're not effects). Returns how many clips changed. */
+export function clearTrackEffects(doc, trackId) {
+  let n = 0;
+  const media = new Map((doc.media || []).map(m => [m.id, m]));
+  for (const c of doc.clips) {
+    if (c.track !== trackId) continue;
+    let had = false;
+    if (c.filters && (Array.isArray(c.filters) ? c.filters.length : Object.keys(c.filters).length)) had = true;
+    if (c.levels || c.frame || (c.actions && c.actions.length)) had = true;
+    delete c.filters; delete c.levels; delete c.frame;
+    if (c.actions) c.actions = [];
+    if (c.cursor) { const m = media.get(c.media); had = true; c.cursor = m?.pointerSeparate ? { show: true, pointer: 'arrow', scale: 1, clickStyle: 'none' } : null; }
+    if (c.props) for (const k of ['radius', 'shadow', 'border']) if (c.props[k]) { c.props[k] = 0; had = true; }
+    if (c.keys) for (const k of ['props.radius', 'props.shadow']) if (c.keys[k]) { delete c.keys[k]; had = true; }
+    if (had) n++;
+  }
+  return n;
+}
+
+/** (1.12) A track something new can go on there: free then, and not the Character track (its poses have a track of
+ * their own; a recording's sound or a moved clip mustn't land between them). */
+export function openTrack(doc, trackId, start, dur, ignore = []) {
+  const t = doc.tracks.find(x => x.id === trackId);
+  return !t?.character && !t?.versus && isFree(doc, trackId, start, dur, ignore); // (1.21) nor a versus video's tracks
+}
+
 /** First track (from the top) where the span is free; adds a track when none is. */
 export function freeTrack(doc, start, dur, preferId) {
-  if (preferId && isFree(doc, preferId, start, dur)) return preferId;
-  for (const t of doc.tracks) if (isFree(doc, t.id, start, dur)) return t.id;
+  if (preferId && isFree(doc, preferId, start, dur) && !doc.tracks.find(t => t.id === preferId)?.versus) return preferId;
+  for (const t of doc.tracks) if (openTrack(doc, t.id, start, dur)) return t.id;
   return addTrack(doc).id;
 }
 
@@ -465,14 +509,14 @@ export function freeTrack(doc, start, dur, preferId) {
  * (higher tracks show on top), else a new track inserted just above it. Nothing goes underneath by accident.
  */
 export function layerTrack(doc, start, dur, preferId) {
-  if (preferId && isFree(doc, preferId, start, dur)) return preferId;
+  if (preferId && isFree(doc, preferId, start, dur) && !doc.tracks.find(t => t.id === preferId)?.versus) return preferId;
   let i = preferId ? doc.tracks.findIndex(t => t.id === preferId) : -1;
   if (i < 0) { // no track asked for: on top of whatever plays then
     const busy = doc.tracks.map((t, k) => (isFree(doc, t.id, start, dur) ? -1 : k)).filter(k => k >= 0);
     if (!busy.length) return freeTrack(doc, start, dur, null);
     i = Math.min(...busy);
   }
-  for (let k = i - 1; k >= 0; k--) if (isFree(doc, doc.tracks[k].id, start, dur)) return doc.tracks[k].id;
+  for (let k = i - 1; k >= 0; k--) if (openTrack(doc, doc.tracks[k].id, start, dur)) return doc.tracks[k].id;
   return addTrack(doc, i).id;
 }
 
@@ -563,7 +607,7 @@ export function split(doc, t, ids) {
     if (c.group) right.group = newGroup(c.group);
     right.start = t;
     right.duration = c.duration - local;
-    if (c.type === 'media') right.in = (c.in || 0) + sourceSpan(c, local);
+    if (c.type === 'media' || c.type === 'nest') right.in = (c.in || 0) + sourceSpan(c, local);
     if (c.retime) { right.retime = cutRetime(c.retime, local, c.duration).pts; right.speed = meanSpeed(right.retime); c.retime = cutRetime(c.retime, 0, local).pts; c.speed = meanSpeed(c.retime); }
     // actions after the cut move to the right half; the right half starts from the state at the cut
     const state = propsAt({ ...c, transIn: null, transOut: null }, local);
@@ -581,6 +625,71 @@ export function split(doc, t, ids) {
     out.push(right.id);
   }
   return out;
+}
+
+/**
+ * (1.12) A cut that can be undone by joining: b starts where a ends, on the same track, and carries on the same
+ * recording from exactly where a stopped (same speed, not reversed or retimed). Pieces with something deleted
+ * between them don't count: that's what ⌘Z is for.
+ */
+export function canJoin(a, b) {
+  if (!a || !b || a === b || a.locked || b.locked || a.track !== b.track || a.type !== b.type) return false;
+  if (a.type !== 'media' && a.type !== 'nest') return false;
+  if ((a.media || a.nest) !== (b.media || b.nest) || !!a.disabled !== !!b.disabled) return false;
+  if (a.retime || b.retime || a.reversed || b.reversed || (a.speed || 1) !== (b.speed || 1)) return false;
+  return Math.abs(b.start - clipEnd(a)) < 0.02 && Math.abs((b.in || 0) - ((a.in || 0) + sourceSpan(a, a.duration))) < 0.05;
+}
+
+/** The cuts in reach of clip c: [left, right] pairs at its start and at its end that can be joined. */
+export function joinsOf(doc, c) {
+  const out = [];
+  for (const o of doc.clips) {
+    if (canJoin(o, c)) out.push([o, c]);
+    if (canJoin(c, o)) out.push([c, o]);
+  }
+  return out;
+}
+
+/**
+ * (1.12) Joins the cut between a and b back into one clip, and the same cut on the rest of their recording (the
+ * picture and its sound were spliced together, and come back together). The left clip keeps its settings and
+ * carries on with the right one's moves, keyframes, marks and ending. Returns how many cuts were joined.
+ */
+export function joinCut(doc, a, b) {
+  if (!canJoin(a, b)) return 0;
+  const t = b.start;
+  // the same splice on the rest of the recording: its group, its linked sound, or pieces of the same recording
+  const recOf = c => (c.type === 'media' ? doc.media?.find(m => m.id === c.media)?.recording : null) || null;
+  const kin = (c, x) => x === c || (c.group && x.group === c.group) || x.linkedTo === c.id || c.linkedTo === x.id || (recOf(c) && recOf(x) === recOf(c));
+  const leftSide = x => kin(a, x), rightSide = y => kin(b, y);
+  const pairs = [[a, b]];
+  for (const x of doc.clips) {
+    if (x === a || !leftSide(x) || Math.abs(clipEnd(x) - t) > 0.02) continue;
+    const y = doc.clips.find(o => o !== b && rightSide(o) && canJoin(x, o));
+    if (y) pairs.push([x, y]);
+  }
+  for (const [x, y] of pairs) {
+    const d = x.duration;
+    x.actions = [...(x.actions || []), ...(y.actions || []).map(q => ({ ...q, t: q.t + d }))];
+    if (x.keys || y.keys) {
+      const keys = { ...(x.keys || {}) };
+      for (const path of new Set([...Object.keys(x.keys || {}), ...Object.keys(y.keys || {})])) {
+        const [g, k] = path.split('.');
+        const left = x.keys?.[path]?.length ? x.keys[path] : [{ t: 0, v: x[g]?.[k], ease: 'linear' }, { t: d, v: x[g]?.[k], ease: 'linear' }];
+        const right = y.keys?.[path]?.length ? y.keys[path] : [{ t: 0, v: y[g]?.[k], ease: 'linear' }];
+        keys[path] = [...left, ...right.map(q => ({ ...q, t: q.t + d }))];
+      }
+      x.keys = keys;
+    }
+    if (x.marks || y.marks) x.marks = [...(x.marks || []), ...(y.marks || []).map(m => m + d)];
+    x.duration = d + y.duration;
+    x.transOut = y.transOut || { type: 'none', dur: 0.5 };
+    if (y.audio || x.audio) x.audio = { ...(x.audio || {}), fadeOut: y.audio?.fadeOut || 0 };
+    delete x.xfadeOut; delete x.xfAuto;
+    if (y.xfadeOut) { x.xfadeOut = y.xfadeOut; if (y.xfAuto) x.xfAuto = true; }
+    doc.clips = doc.clips.filter(c => c !== y);
+  }
+  return pairs.length;
 }
 
 export function remove(doc, ids, ripple = false) {
@@ -798,6 +907,8 @@ export function smoothCuts(doc, xf = 0.1) {
   };
   for (const tr of doc.tracks) {
     if (tr.locked) continue; // a locked track is never changed
+    // (1.12) a Character track: its poses swap straight, never with a crossfade (and ones put there before go)
+    if (tr.character) { for (const c of doc.clips) if (c.track === tr.id && c.xfAuto) { delete c.xfadeIn; delete c.xfadeOut; delete c.xfAuto; } continue; }
     const list = doc.clips.filter(c => c.track === tr.id && c.type === 'media' && !c.disabled).sort((x, y) => x.start - y.start);
     const wantIn = new Set(), wantOut = new Set(); // decided first, then applied once per clip
     for (let i = 0; i < list.length; i++) {
@@ -992,6 +1103,12 @@ export function normalize(doc) {
   doc.canvas ||= { width: 1920, height: 1080, fps: 30, background: '#000000' };
   doc.media ||= []; doc.clips ||= []; doc.markers ||= []; doc.captions ||= [];
   if (!doc.tracks || !doc.tracks.length) doc.tracks = [{ id: 't1', name: 'Video 1' }];
+  // (1.12) poses on a Character track swap straight: automatic crossfades put there before go
+  // (1.21) a versus video's tracks (made before they were marked): known by name
+  const VSN = { 'Versus · titles': 'titles', 'Versus · score': 'score', 'Versus · spotlight': 'spot' };
+  for (const t of doc.tracks) if (!t.versus && VSN[t.name] && doc.versus) t.versus = VSN[t.name];
+  const charT = new Set(doc.tracks.filter(t => t.character).map(t => t.id));
+  for (const c of doc.clips) if (charT.has(c.track) && c.xfAuto) { delete c.xfadeIn; delete c.xfadeOut; delete c.xfAuto; }
   for (const c of doc.clips) {
     c.props = { ...DEFAULT_PROPS, ...(c.props || {}) };
     if (!Array.isArray(c.props.crop) || c.props.crop.length !== 4) c.props.crop = [0, 0, 0, 0];
@@ -1209,4 +1326,62 @@ export function followFillers(doc) {
     return f.t1 - f.t0 > 0.02;
   });
   if (!doc.fillers.length) delete doc.fillers;
+}
+
+/**
+ * (1.23) A versus piece you trimmed on the timeline: its new length is kept (the next build uses it, so it doesn't
+ * snap back), and the animation plays out in the new length. The intro (or weigh-in) is the start of the sequence:
+ * shorter or longer, everything after it follows (no gap of black, nothing run over). `was` is its {start, end}
+ * before the trim; `starts` the clips' starts before (a trim out past the next clip pushed some along: undone first).
+ * Returns how far everything after moved (0 for the other pieces).
+ */
+export function versusTrimmed(doc, c, edge, was, starts = null) {
+  if (!c?.versus || !was) return 0;
+  const k = c.element?.kind, intro = k === 'cmpVs' || k === 'vsWeighIn';
+  const cfg = [...(doc.versusList || []), doc.versus].find(v => v && v.id === c.versus);
+  let shift = 0;
+  if (intro) {
+    if (starts) for (const o of doc.clips) if (o !== c && starts.has(o.id)) o.start = starts.get(o.id);
+    const len = c.duration;
+    c.start = was.start; // the intro keeps where it starts; its end moves
+    shift = was.start + len - was.end;
+    if (Math.abs(shift) > 1e-6) {
+      const at = was.end;
+      for (const o of doc.clips) if (o !== c && o.start >= at - 0.02 && !trackLocked(doc, o.track)) o.start = Math.max(0, o.start + shift);
+      for (const l of doc.labels || []) if (l.t0 >= at - 0.02) { l.t0 += shift; l.t1 += shift; }
+      if (doc.range) { if (doc.range.in >= at - 0.02) doc.range.in += shift; if (doc.range.out > at - 0.02) doc.range.out += shift; }
+      shiftAfter(doc, at, shift);
+    }
+  }
+  if (cfg && c.name) cfg.lens = { ...(cfg.lens || {}), [c.name]: { d: +c.duration.toFixed(3), end: edge === 'start' && !intro } };
+  return shift;
+}
+
+/**
+ * (1.23) OPEN A GAP: everything from `t` on moves `gap` seconds later, so something can go in at t (a round you
+ * recorded separately, a clip). Clips across t are cut there first; sections across t end at t (their rest moves on
+ * as a section of its own, the same name; a ⚔ round's rest is left out of the rounds). Markers and the Out point
+ * move with the edit. Clips on locked tracks, and versus graphics (they're rebuilt from the rounds), stay put.
+ * Returns the ids of the clips that moved.
+ */
+export function openGap(doc, t, gap) {
+  if (!(gap > 0)) return [];
+  const locked = new Set((doc.tracks || []).filter(tr => tr.locked).map(tr => tr.id));
+  const movable = c => !c.versus && !locked.has(c.track);
+  split(doc, t, doc.clips.filter(c => movable(c) && c.start < t - 0.02 && clipEnd(c) > t + 0.02).map(c => c.id));
+  const moved = [];
+  for (const c of doc.clips) if (movable(c) && c.start >= t - 0.02) { c.start += gap; moved.push(c.id); }
+  const more = [];
+  for (const l of doc.labels || []) {
+    if (l.t0 >= t - 0.02) { l.t0 += gap; l.t1 += gap; continue; }
+    if (l.t1 > t + 0.02) {
+      if (!l.vs && l.t1 - t > 0.5) more.push({ ...l, id: uid('lb'), t0: t + gap, t1: l.t1 + gap, recording: undefined });
+      l.t1 = t;
+    }
+  }
+  if (more.length) (doc.labels ||= []).push(...more);
+  if (doc.labels) doc.labels = doc.labels.filter(l => l.t1 - l.t0 > 0.05).sort((a, b) => a.t0 - b.t0);
+  for (const m of doc.markers || []) if (m.t >= t - 0.02) m.t += gap;
+  if (doc.range && doc.range.out > t) doc.range.out += gap;
+  return moved;
 }

@@ -2,6 +2,7 @@
 // sound effect in one browser, each tile playing a live preview when you point at it (drawn by the same
 // compositor as the edit). Click to apply to the selection (or add at the playhead). The AUTO page puts
 // transitions (and matching sounds) on every cut, optionally finding the shot changes inside clips first.
+import { hypeVol } from './lib/hype.js';
 import { el, toast, popMenu, modal } from './ui.js';
 import { pref, setPref } from './prefs.js';
 import { drawFrame } from './compositor.js';
@@ -53,13 +54,13 @@ function sfxTrack(doc, start, dur) {
   return tr;
 }
 /** Places sound effects: [{ id, at (timeline s; the sound's peak lands there) }]. Run inside a commit. */
-function placeSfx(doc, list, medias, tag = null) {
-  for (const { id, at } of list) {
+export function placeSfx(doc, list, medias, tag = null) {
+  for (const { id, at, vol } of list) {
     const m = medias.get(id); if (!m) continue;
-    const lead = id === 'whoosh' || id === 'swish' ? SFX[id].len * 0.55 : id === 'riser' ? SFX[id].len : 0;
+    const lead = id === 'whoosh' || id === 'swish' ? SFX[id].len * 0.55 : id === 'swooshlow' ? SFX[id].len * 0.5 : id === 'riser' ? SFX[id].len : 0;
     const start = Math.max(0, at - lead), tr = sfxTrack(doc, start, m.duration || SFX[id].len);
     const c = newMediaClip(doc, m, tr.id, start);
-    c.audio = { ...(c.audio || {}), volume: 0.6 };
+    c.audio = { ...(c.audio || {}), volume: hypeVol(doc, vol ?? 0.6), base: vol ?? 0.6 }; // (1.22: a level of its own, e.g. a quiet swoosh; 1.23: the Hype slider's)
     if (tag) c.style = tag; // a style pack's sound: goes when the style comes off
     doc.clips.push(c);
   }
@@ -191,6 +192,17 @@ function applyMotionPreset(app, id) {
   if (!list.length) { toast('Select a clip (video, picture, title or element) first.'); return; }
   app.commit(() => { for (const c of list) applyMotion(c, id); });
 }
+/** (1.21) An animation Reel has rendered (meta from anim:import), at the playhead, as long as it is. */
+export function addAnimation(app, meta) {
+  const len = Math.max(0.2, meta.duration || meta.count / (meta.fps || 30));
+  const c = newElementClip(null, app.player.time, 'htmlAnim', { x: 0.5, y: 0.5, scale: 1 }, meta.loop ? Math.max(4, len) : len); // (one that loops: 4 s to start with)
+  c.element = { kind: 'htmlAnim', animId: meta.id, count: meta.count, fps: meta.fps, w: meta.w, h: meta.h, title: meta.title || meta.name, from: meta.from, loop: !!meta.loop,
+    ...(meta.template ? { template: meta.template } : {}), ...(meta.fields && Object.keys(meta.fields).length ? { fields: meta.fields } : {}) };
+  c.name = meta.title || meta.name || 'Animation';
+  place(app, c, null);
+  return c;
+}
+
 function addElement(app, kind, at = null, track = null) {
   const group = ELEMENTS[kind].group;
   if (at != null) app.seek(at);
@@ -438,7 +450,7 @@ function withStar(node, kind, id, name, onChange) {
 // ------------------------------------------------------------------ the browser
 let panel = null;
 /** The preset pages: [key, label]. The left panel shows them as tabs beside MEDIA. */
-export const PRESET_PAGES = [['fav', '★ FAVORITES'], ['title', 'TITLES'], ['trans', 'TRANSITIONS'], ['cut', 'CUT TRANSITIONS'], ['element', 'GRAPHICS'], ['motion', 'MOTION'], ['sound', 'SOUNDS'], ['style', 'STYLE PACKS'], ['film', 'FILM CUTS'], ['auto', 'AUTO']];
+export const PRESET_PAGES = [['fav', '★ FAVORITES'], ['title', 'TITLES'], ['trans', 'TRANSITIONS'], ['cut', 'CUT TRANSITIONS'], ['anim', 'ANIMATIONS'], ['element', 'GRAPHICS'], ['motion', 'MOTION'], ['sound', 'SOUNDS'], ['style', 'STYLE PACKS'], ['film', 'FILM CUTS'], ['auto', 'AUTO']];
 /** Kinds of preset that can be dragged onto the timeline (the rest are whole-edit clicks). */
 const DRAGGABLE = new Set(['title', 'trans', 'cut', 'element', 'motion', 'sound']);
 const draggable = (node, kind, id, name) => {
@@ -522,11 +534,24 @@ export function openPresetBrowser(app, page = 'cut', host = null) {
     } else if (k === 'motion') {
       note.textContent = 'Moves made of keyframes you can adjust afterwards. Click to put it on the selected clips.';
       for (const id of favFirst('motion', Object.entries(MOTION_PRESETS).filter(([, p]) => match(p.name) || match(p.group)).map(([id]) => id))) grid.append(make('motion', id));
+    } else if (k === 'anim') {
+      note.textContent = 'Click one to add it at the playhead. Then type your own words on the right.';
+      // (1.21) ready-made animations: click one, type your words in the inspector, that's all
+      const anims = el('div', { class: 'anim-row' });
+      grid.append(anims);
+      app.api.animTemplates().then(list => {
+        const shown = list.filter(a => match(a.name) || match(a.hint));
+        if (!shown.length && q) { anims.remove(); return; }
+        anims.replaceChildren(
+          ...shown.map(a => el('button', { class: 'anim-tile', type: 'button', title: `${a.hint} Click to add it; change the words in the inspector.`, onclick: () => app.addReadyAnimation(a) },
+            el('img', { src: `app://reel/t/${a.id}/poster.jpg`, alt: '', draggable: false }), el('span', { text: a.name }))),
+          q ? null : el('button', { class: 'anim-file', type: 'button', text: 'Have an animation file? Open it…', title: 'An animation file someone made for you (it ends in .html)', onclick: () => app.cmd('import-animation') }));
+      }, () => anims.remove());
     } else if (k === 'element') {
       note.textContent = 'Animated graphics. Click to add one at the playhead; change its words and colours in the inspector.';
       // social call-outs (like, subscribe, follow, end screen) first: the ones people look for
-      const order = g => (g === 'Social' ? 0 : g === 'Call-outs' ? 1 : g === 'Lower thirds' ? 2 : 3);
-      for (const id of favFirst('element', Object.entries(ELEMENTS).sort((a, b) => order(a[1].group) - order(b[1].group)).filter(([, p]) => match(p.name) || match(p.group)).map(([id]) => id))) grid.append(make('element', id));
+      const order = g => (g === 'Tutorial' ? 0 : g === 'Compare' ? 1 : g === 'Social' ? 2 : g === 'Call-outs' ? 3 : g === 'Lower thirds' ? 4 : 5);
+      for (const id of favFirst('element', Object.entries(ELEMENTS).filter(([, p]) => !p.hidden).sort((a, b) => order(a[1].group) - order(b[1].group)).filter(([, p]) => match(p.name) || match(p.group)).map(([id]) => id))) grid.append(make('element', id));
     } else if (k === 'sound') {
       note.textContent = 'Sound effects made by Reel (free to use anywhere). ▶ to listen, click the name to add it at the playhead on the Sound FX track.';
       for (const id of favFirst('sound', Object.entries(SFX).filter(([, s]) => match(s.name) || match(s.hint)).map(([id]) => id))) grid.append(make('sound', id));

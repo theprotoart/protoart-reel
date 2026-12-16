@@ -41,3 +41,18 @@ export function warp(chans, map, outLen, rate) {
   }
   return out.map(y => { const r = new Float32Array(outLen); for (let i = 0; i < outLen; i++) r[i] = norm[i] > 1e-3 ? y[i] / norm[i] : y[i]; return r; });
 }
+
+/**
+ * (1.12) Pitch moved up or down by `semis` semitones, the length and timing kept: the sound stretched (pitch kept)
+ * by the pitch ratio, then read back at that ratio, which brings it to its old length at the new pitch.
+ */
+export function pitchShift(chans, semis, rate) {
+  const r = 2 ** (semis / 12);
+  if (!Number.isFinite(r) || Math.abs(r - 1) < 1e-4) return chans.map(c => c.slice());
+  const len = chans[0].length, longer = stretch(chans, 1 / r, rate);
+  return longer.map(x => {
+    const o = new Float32Array(len);
+    for (let i = 0; i < len; i++) { const p = i * r, k = Math.floor(p), f = p - k; o[i] = (x[k] ?? 0) * (1 - f) + (x[k + 1] ?? x[k] ?? 0) * f; }
+    return o;
+  });
+}

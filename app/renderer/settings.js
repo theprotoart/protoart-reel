@@ -3,7 +3,7 @@
 // hear Reel), sample rate, playback buffer, a test tone and a level meter. Storage: where new projects and
 // their recordings are saved (the Mac or an external drive). The input is the one the Record window and
 // voice-over use; the output is the mixer's MONITOR OUT.
-import { el, modal, toast, ask, resetHints } from './ui.js';
+import { el, modal, panelWindow, toast, ask, resetHints } from './ui.js';
 import { audioDevices, fillSelect, permissionNote } from './devices.js';
 import { shortcutsPage } from './shortcuts.js';
 import { FEATURES, can, thisMac, isUnlocked, setUnlocked } from './capability.js';
@@ -221,7 +221,8 @@ export async function openSettings(app, page = 'general') {
   window.addEventListener('focus', onDev);
   // open at once; the device lists fill in when the Mac answers (the audio helper can take a while, or be busy)
   fill().catch(() => {});
-  modal('Settings', el('div', { class: 'prefs' }, list, body), [{ label: 'Done', cls: 'hw amber', onClick: c => c() }],
-    { wide: true, onClose: () => { keysPage._cleanup?.(); stopMic(); navigator.mediaDevices.removeEventListener?.('devicechange', onDev); window.removeEventListener('focus', onDev); } });
+  // (1.12) a window of its own: it moves anywhere on the screen, outside Reel's window too
+  panelWindow('settings', 'Settings', el('div', { class: 'prefs' }, list, body), [{ label: 'Done', cls: 'hw amber', onClick: c => c() }],
+    { onClose: () => { keysPage._cleanup?.(); stopMic(); navigator.mediaDevices.removeEventListener?.('devicechange', onDev); window.removeEventListener('focus', onDev); } });
   go(pages[page] ? page : 'general');
 }

@@ -1,4 +1,10 @@
 // ProtoArt Reel editor: project state, commands, keyboard, and wiring between the parts.
+import { kitOf, kitText, KITS } from './lib/stylekit.js';
+import { STORIES, planFor } from './lib/plans.js';
+import { bump as bumpNests, nestClips, unnest } from './lib/nest.js';
+import { FrameGuide } from './frameguide.js';
+import { initJump } from './jump.js';
+import { assembleSpans, assembleParts, showOriginals } from './lib/assemble.js';
 import { followFillers } from './model.js';
 import { resync, recordingOffsets } from './lib/sync.js';
 import { openRepair } from './repair.js';
@@ -10,15 +16,15 @@ import { ROLES as SOUND_ROLES } from './lib/automix.js';
 import { Explain } from './explain.js';
 import { Deck, makeReel } from './deck.js';
 import { el, $, toast, modal, ask, promptText, popMenu, hint } from './ui.js';
-import { installFaceplate, lamp, sevenSegment, screwCorners } from './gear.js';
+import { installFaceplate, lamp, sevenSegment, screwCorners, screwBackground } from './gear.js';
 import {
   History, timeFormat, withGroups, normalize, uid, duration, split, remove, newMediaClip, newTextClip, newCalloutClip, newShapeClip,
-  freeTrack, layerTrack, addTrack, autoNameTracks, emptyTracks, deleteEmptyTracks, clipEnd, propsAt, ANIMATABLE, mediaById, fmtTime, parseTimecode, isFree,
+  freeTrack, layerTrack, addTrack, clearTrackTransitions, clearTrackEffects, autoNameTracks, emptyTracks, deleteEmptyTracks, clipEnd, propsAt, ANIMATABLE, mediaById, fmtTime, parseTimecode, isFree, openTrack,
   setSpeed, SPEED_STEPS, SPEED_MIN, SPEED_MAX, putKey,
-  mergeOverlapTracks, removeRange, applyTrackLocks, findGaps, closeGaps, smoothCuts, raisePip,
+  mergeOverlapTracks, removeRange, applyTrackLocks, findGaps, closeGaps, smoothCuts, raisePip, openGap,
 } from './model.js';
 import { Player } from './player.js';
-import { Timeline } from './timeline.js';
+import { Timeline, LABEL_COLORS } from './timeline.js';
 import { Inspector, addCalloutAt } from './inspector.js';
 import { Library } from './library.js';
 import { Overlay } from './overlay.js';
@@ -29,6 +35,7 @@ import { openGhost } from './ghost.js';
 import { openExport } from './exporter.js';
 import { openThumbnailStudio } from './thumbs.js';
 import { openMatchColour } from './colormatch.js';
+import { bgRemoved, setBgRemoved } from './filters.js';
 import { openImageGenerator } from './imagegen.js';
 import * as ops from './clipops.js';
 import * as textops from './textops.js';
@@ -38,6 +45,9 @@ import { FORMATS as VFORMATS, reframeable, reframeDoc } from './lib/reframe.js';
 import { STYLES as ZOOM_STYLES, analyse as zoomAnalyse, plan as zoomPlan, frameFraction, findPointer } from './autozoom.js';
 import { LAPSE_PRESETS, plan as lapsePlan, apply as lapseApply, activityOf } from './timelapse.js';
 import { showAbout } from './about.js';
+import { speakerFocus } from './lib/faces.js';
+import { openShorts } from './shorts.js';
+import { installCommandSearch } from './cmdpalette.js';
 import { openMixer } from './mixer.js';
 import { bounceClips, bounceTrack, revertClips } from './bounce.js';
 import { openWriter } from './writer.js';
@@ -71,7 +81,6 @@ import { calloutsMenu, openCalloutPlanner } from './callouts.js';
 import { openTakes, initTakesButton, closeTakes } from './takes.js';
 import { cleanCopy, videoToFix } from './picturefix.js';
 import { openUms, closeUms, umCount, refreshUms, scanFillers, fillerCount, countFillersIn } from './umspanel.js';
-import { teachUms } from './umvoice.js';
 import { applyDynZoom, hasDynZoom, zoomMoves } from './lib/dynzoom.js';
 
 /**
@@ -90,15 +99,27 @@ import { loadShortcuts, handleShortcutKey } from './shortcuts.js';
 import { syncTrackPlugins, watchLive } from './trackplugins.js';
 import { openTransitions } from './transpicker.js';
 import { initSimple, applyMode } from './simple.js';
+import { initCalm, calmOn, setCalm } from './calm.js';
 
 const api = window.reel;
+
+/** (1.21) Two recorded windows side by side: each fitted into its half of the picture, with a little room round it. */
+function sideBySide(doc, pairs) {
+  const W = doc.canvas.width, H = doc.canvas.height;
+  pairs.forEach(([c, m], i) => {
+    if (!c || !m) return;
+    const w = m.width || W, h = m.height || H;
+    const fit = Math.min(W / w, H / h), half = Math.min((W * 0.48) / w, (H * 0.9) / h);
+    Object.assign(c.props, { x: i ? 0.75 : 0.25, y: 0.5, scale: Number((half / fit).toFixed(4)), radius: 14, shadow: 30 });
+  });
+}
 
 class App {
   constructor() {
     this.api = api;
     applyTheme();
     this.applyPrefs();
-    screwCorners($('.brand-plate'), 7, 3);
+    screwBackground($('.brand-plate'), 7, 3); // (1.12: drawn in, so the plate drags the window like the rest of the bar)
     // home: a pair of reels on the hero plate, turning slowly (CSS animation; pauses when the editor opens)
     { const pair = el('div', { class: 'hero-reels' }); const a1 = makeReel(118), a2 = makeReel(118); a1.setFill(0.75); a2.setFill(0.3);
       // the tape leaves each pack at its outer edge, runs down round two guide rollers and past the
@@ -167,6 +188,8 @@ class App {
     this.$playKey = $('#t-play');
     this.overlay = new Overlay(this);
     this.markup = new Markup(this); // ✎ Preview's Markup bar over the picture
+    initJump(this); // (1.16) ◀ PART ▶ in the top bar
+    this.frameGuide = new FrameGuide(this); // (1.16) the vertical / 4:5 / square frame guide over the picture
     this.afterDraw = () => this.overlay.update();
     this.player.onTime(t => {
       if (!this.doc) return;
@@ -205,6 +228,7 @@ class App {
     initKeyPanel(this); watchMixKey(this); // before the top bar fits: the studio keys move into the side panel while editing
     fitHeader();
     initSimple(this);
+    initCalm(this); // (1.21) the new layout, when it's switched on
     watchLive(this); // track plug-ins heard live while their window is open
     loadMachine(api).then(m => setProxyRam(m?.ram)).catch(() => {});
     this.showHome().then(async () => {
@@ -231,6 +255,8 @@ class App {
     $('#doc-name').contentEditable = 'false';
     for (const b of ['#btn-import', '#btn-thumb', '#btn-aiimage', '#btn-export', '#btn-autoedit', '#btn-voices']) $(b).disabled = true;
     $('#btn-close-project').classList.add('hidden');
+    $('#btn-frame-guide').classList.add('hidden');
+    $('#jump-box').classList.add('hidden');
     $('#btn-save-project').classList.add('hidden');
     const grid = $('#recent');
     grid.replaceChildren();
@@ -361,6 +387,8 @@ class App {
       $('#home').classList.add('hidden'); $('#editor').classList.remove('hidden');
       for (const b of ['#btn-import', '#btn-thumb', '#btn-aiimage', '#btn-export', '#btn-autoedit', '#btn-voices']) $(b).disabled = false;
       $('#btn-close-project').classList.remove('hidden');
+      $('#btn-frame-guide').classList.remove('hidden');
+      $('#jump-box').classList.remove('hidden');
       $('#btn-save-project').classList.remove('hidden');
       const name = $('#doc-name');
       name.textContent = this.doc.name;
@@ -391,6 +419,26 @@ class App {
         }
       }
       this._fixOldScreenflowColour(); // before proxies: it may replace them
+      // (1.22) a project from an earlier Reel: brought up to date once (asked first)
+      if (this.doc.clips.some(c => c.versus)) setTimeout(() => import('./versus.js').then(v => {
+        // (1.23) built before sounds were locked to their graphics: built again from its ⚔ rounds (the sounds back in
+        // line, and locked); without rounds on the ruler, its sounds just grouped with the graphics as they are
+        const loose = this.doc?.clips.some(c => c.versus && c.type === 'media' && !c.group && String(c.style || '').startsWith('versus:'));
+        const sections = (this.doc?.versusList || []).some(b => b.sections) && this.doc.labels?.some(l => l.vs);
+        // (1.23) built when every round won shattered: built again so the glass shatter is only near the end
+        const shatters = this.doc?.clips.filter(c => c.versus && c.element?.kind === 'vsShatter').length || 0;
+        const manyShatters = shatters > 1 && !(this.doc?.versusList || []).some(b => b.shatterAll === true);
+        // (1.23) built before the K.O. emptied the loser's energy bar: built again so it does
+        const noKO = (this.doc?.clips || []).some(c => c.versus && c.element?.kind === 'vsScore' && Array.isArray(c.element.steps) && c.element.steps.length > 1 && !c.element.steps.some(x => x.ko) && c.element.steps.at(-1).a !== c.element.steps.at(-1).b && (this.doc.versusList || []).find(v => v.id === c.versus)?.rounds?.every(r => r.winner));
+        // (1.23) the K.O.'s empty bar landing just before the results (so it was never seen empty): built again
+        const lateKO = (this.doc?.clips || []).some(b => { const k = b.versus && b.element?.kind === 'vsScore' && b.element.steps?.find(x => x.ko); if (!k) return false;
+          const ko = this.doc.clips.find(c => c.versus === b.versus && c.element?.kind === 'vsKO'); return ko && b.start + k.t > ko.start + 1; });
+        // (1.23) built before the sound effects had a level (all of them, loud): built again with just the slam, quieter
+        const oldSfx = (this.doc?.versusList || []).some(v => v.sections && !v.sfxLevel);
+        if ((loose || manyShatters || noKO || lateKO || oldSfx) && sections) v.relineVersus(this, { quiet: true }).then(n => { if (n) toast(oldSfx && !loose ? 'Versus video built again: the sound effects are just the slam now, and quieter (the Versus box sets how many, how loud, or your own).' : manyShatters && !loose ? 'Versus graphics built again: the glass shatter is now only near the end (the Versus box can put it back on every round).' : 'Versus graphics and sounds lined up with your ⚔ rounds again, and locked together so they stay in sync.', 6000); });
+        else if (loose) this.commit(d => { v.groupVersusSounds(d); });
+        v.upgradeProject(this);
+      }), 900);
       setTimeout(() => this.proxies.kick(), 1500); // after the first frames are up
       setTimeout(() => { if (this.doc) labelNudge(this); }, 5000); // ask once to colour-label the sound tracks
       shareDuplicateRenders(this).then(r => { if (r.files) toast(`Freed disk space: ${r.files} duplicate plug-in render${r.files === 1 ? '' : 's'} moved to the Trash (empty the Trash to get the space back).`, 8000); }).catch(() => {});
@@ -535,21 +583,33 @@ class App {
 
   // ---------------------------------------------------------------- changes & history
   /** Run an edit as one undo step. */
-  commit(fn, { quiet = false } = {}) {
-    this.history.push(this.doc);
+  commit(fn, { quiet = false, fold = false } = {}) {
+    if (!fold || !this.history.undoStack.length) this.history.push(this.doc); // fold: part of the step just made
     fn(this.doc);
     this._smooth();
     applyTrackLocks(this.doc); // clips on a locked track stay locked, whatever the edit
     this.changed({ quiet });
+  }
+  /** (1.12) The other selected pictures, titles and graphics that a change to clip c (moving, resizing, turning it
+   * in the viewer, or the Position & size sliders) goes to as well: not sound, not locked, not nested clips. */
+  groupOthers(c) {
+    if (!this.doc || !c || (c.actions || []).some(a => a.id === this.selection.action)) return [];
+    return this.selection.clips.filter(id => id !== c.id).map(id => this.doc.clips.find(x => x.id === id))
+      .filter(o => o && o.props && !o.locked && o.type !== 'nest' && o.type !== 'draw' && !(o.type === 'media' && (o.audioOnly || mediaById(this.doc, o.media)?.kind === 'audio')));
   }
   beginChange() { this.history.push(this.doc); this._inChange = true; }
   endChange(opts = {}) { this._inChange = false; this._smooth(); applyTrackLocks(this.doc); this.changed(opts); }
   /** Every cut gets its short crossfade or fade (Settings › Timeline › Smooth every cut). */
   _smooth() { const xf = Number(pref('smoothCuts') ?? 0.1); if (xf > 0 && this.doc) { try { smoothCuts(this.doc, xf); } catch (e) { console.warn('smooth cuts', e); } } }
   changed({ light = false, keepInspector = false, quiet = false, noTimeline = false } = {}) {
+    bumpNests(); // nested clips are laid out again for playing
     if (this.doc && !light) autoNameTracks(this.doc); // Video 1, Audio 1… by what's on them
     if (this.doc) followFillers(this.doc); // fillers move with the clip they were marked on
     if (!light) { syncTrackPlugins(this); this._menuLabels(); } // track plug-ins follow the edit (rendered in the background)
+    // (1.22) a versus video's graphics follow its ⚔ sections on the ruler
+    if (!light && this.doc?.labels?.some(l => l.vs)) { clearTimeout(this._vsSyncT); this._vsSyncT = setTimeout(() => import('./versus.js').then(v => v.syncSections(this)), 250); }
+    // (1.23) a story's steps/chapters/parts: their graphics follow their sections too
+    if (!light && (this.doc?.labels?.some(l => l.part || l.plan) || this.doc?.clips?.some(c => c.story))) { clearTimeout(this._partSyncT); this._partSyncT = setTimeout(() => import('./parts.js').then(v => v.syncParts(this)), 250); }
     this.setDirty(true);
     clearTimeout(this._proxyKick); this._proxyKick = setTimeout(() => this.proxies.kick(), 1200); // new media → proxy
     if (quiet) return;
@@ -705,6 +765,55 @@ class App {
     this.overlay.update();
   }
   seek(t) { this.player.seek(t); }
+
+  /** (1.16) ▣ NEST: the selected clips folded into one nested clip; with one nested clip selected, breaks it apart. */
+  nestCmd() {
+    if (!this.doc) return;
+    const sel = this.selection.clips.map(id => this.doc.clips.find(c => c.id === id)).filter(Boolean);
+    if (sel.length === 1 && sel[0].type === 'nest') return this.unnestCmd();
+    if (!sel.length) { toast('Select the clips to nest first (drag a box round them, or ⌘-click), then ▣ NEST.', 5000); return; }
+    if (sel.some(c => c.locked)) { toast('A locked clip can’t go into a nest. Unlock it first.', 4000); return; }
+    let n = null;
+    this.commit(d => { n = nestClips(d, sel.map(c => c.id), `Nested · ${sel.length} clips`); });
+    if (!n) return;
+    this.select([n.id], n.id);
+    toast(`${sel.length} clips nested into one. Move, trim, split or delete it like any clip; ▣ BREAK APART (or ⌥⌘N) puts them back.`, 6000);
+  }
+  /** (1.12) ↔ FLIP: the selected pictures and videos mirrored side to side (again: back). With some flipped and some
+   * not, all become flipped. */
+  flipCmd() {
+    if (!this.doc) return;
+    const sel = this.selection.clips.map(id => this.doc.clips.find(c => c.id === id)).filter(Boolean);
+    const can = sel.filter(c => { const m = c.type === 'media' && mediaById(this.doc, c.media); return m && ['video', 'image'].includes(m.kind) && !c.audioOnly; });
+    if (!can.length) { toast(sel.length ? 'Flip works on pictures and videos. Select one, then ↔ FLIP.' : 'Select the picture or video to flip first, then ↔ FLIP (⌥⌘F).', 5000); return; }
+    if (can.some(c => c.locked)) { toast('A locked clip can’t be flipped. Unlock it first.', 4000); return; }
+    const on = can.some(c => !c.flipX);
+    this.commit(d => { for (const k of can) { const c = d.clips.find(x => x.id === k.id); if (!c) continue; if (on) c.flipX = true; else delete c.flipX; } });
+    toast(on ? `Flipped${can.length > 1 ? ` ${can.length} clips` : ''}: mirrored side to side. ↔ FLIP again puts it back.` : `Back the way ${can.length > 1 ? 'they were' : 'it was'}.`, 3500);
+  }
+  unnestCmd() {
+    const n = this.doc?.clips.find(c => c.id === this.selection.clips[0] && c.type === 'nest');
+    if (!n) { toast('Select a nested clip to break apart.', 3000); return; }
+    let ids = null;
+    this.commit(d => { ids = unnest(d, n.id); });
+    if (ids) { this.select(ids, ids[0]); toast(`Broken apart into ${ids.length} clips.`, 3000); }
+  }
+
+  /** (1.16) PUT PARTS TOGETHER (a compound clip): the parts kept (or the selected clips) end to end in one nested
+   * clip on a new track, the rest hidden and muted. (1.12: its own command; 🎙 VOICE-OVER only records.) */
+  async assemblePartsCmd() {
+    if (!this.doc) return;
+    const spans = assembleSpans(this.doc, this.selection.clips);
+    if (!spans.length) { toast('Keep some parts first (✚ CLIPS, then drag across the timeline), or select the clips to put together.', 6000); return; }
+    let r = null;
+    this.commit(d => { r = assembleParts(d, spans); });
+    if (!r) { toast('Nothing plays in those parts to put together.', 4000); return; }
+    this.select([], null);
+    this.seek(0);
+    if (this.timeline?.scroll) this.timeline.scroll.scrollLeft = 0;
+    const m = Math.floor(r.length / 60), sec = Math.round(r.length % 60);
+    toast(`${r.count} part${r.count === 1 ? '' : 's'} (${m}:${String(sec).padStart(2, '0')}) put together as one compound clip (▣) at the start, on a new track; the other tracks are hidden and muted. ⌘Z, or right-click the ruler › Show the original tracks, brings them back.`, 9000);
+  }
   focusInspector() { const t = this.inspector.textArea; if (t && document.body.contains(t)) t.focus(); }
   /** Double-click a clip: its settings on the right, the cursor in the first thing you can type (a title's
    *  text, a call-out's words), and that section lit up for a moment so you can see where to look. */
@@ -758,8 +867,10 @@ class App {
   revealSection(title) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const root = this.inspector.root; if (!root) return;
-      root.querySelector('.insp-tab[data-k="all"]')?.click();
       const sec = [...root.querySelectorAll('.insp-section')].find(x => x.querySelector('.engr')?.textContent.trim().toLowerCase() === title.toLowerCase());
+      // (1.19) on its own tab, unfolded
+      if (sec?.dataset.cat) root.querySelector(`.insp-tab[data-k="${sec.dataset.cat}"]`)?.click();
+      if (sec?.classList.contains('folded')) sec.querySelector('.sec-title')?.click();
       if (sec) { sec.scrollIntoView({ block: 'start', behavior: 'smooth' }); sec.classList.add('insp-flash'); setTimeout(() => sec.classList.remove('insp-flash'), 1600); }
     }));
   }
@@ -769,18 +880,71 @@ class App {
     if (!c) toast(`Select a video or picture clip first, then ${what}.`, 4000);
     return c;
   }
-  /** Green screen: a colour key on the selected clip (added once), its controls opened. */
+  /** (1.20) FIND SHORTS: the best moments, ranked, to check and export as vertical shorts in one batch. */
+  /** (1.21) A ready-made animation (assets/animations) at the playhead, drawn with its own words for now. */
+  async addReadyAnimation(tpl) {
+    if (!this.doc) return;
+    const jobId = 'anim' + Date.now();
+    toast(`Adding “${tpl.name}”…`, 600000);
+    try {
+      const meta = await this.api.animMake(this.token, jobId, { template: tpl.id, fps: Math.min(60, Math.round(this.doc.fps || 30)) });
+      const { addAnimation } = await import('./fxlibrary.js');
+      addAnimation(this, { ...meta, title: tpl.name, loop: tpl.loop });
+      toast(`“${tpl.name}” added. Change its words on the right; move it by dragging it on the picture.`, 6000);
+    } catch (e) { toast(`Couldn’t add “${tpl.name}”: ${e.message}`, 9000); }
+  }
+  /** (1.21) An animation drawn again with the words and colours now in its clip (the latest change wins). */
+  async redrawAnimation(clipId) {
+    const c = this.doc?.clips.find(x => x.id === clipId); if (!c?.element?.animId) return;
+    const e = c.element, ask = (this._animAsk = (this._animAsk || 0) + 1);
+    const values = Object.fromEntries(Object.entries(e.fields || {}).map(([k, f]) => [k, f.value]));
+    this._animBusy = clipId; this.inspector?.render?.();
+    try {
+      const meta = await this.api.animMake(this.token, 'anim' + Date.now(), { ...(e.template ? { template: e.template } : { from: e.animId }), fields: values, fps: e.fps });
+      if (ask !== this._animAsk) return; // a newer change is on its way
+      this.commit(d => {
+        const x = d.clips.find(y => y.id === clipId); if (!x) return;
+        x.element = { ...x.element, animId: meta.id, count: meta.count, fps: meta.fps, w: meta.w, h: meta.h, fields: meta.fields };
+        if (Math.abs(x.duration - (e.count / (e.fps || 30))) < 0.05) x.duration = meta.count / meta.fps; // (still its own length: the new one's)
+      });
+    } catch (err) { toast(`Couldn’t redraw the animation: ${err.message}`, 8000); }
+    finally { if (ask === this._animAsk) { this._animBusy = null; this.inspector?.render?.(); } }
+  }
+  /** (1.21) A web-page animation (a HyperFrames scene) drawn by Reel into the project, put at the playhead. */
+  async importAnimation() {
+    if (!this.doc) return;
+    const jobId = 'anim' + Date.now(), fps = Math.min(60, Math.round(this.doc.fps || 30));
+    const off = this.api.onAnimProgress((id, v) => {
+      if (id === jobId) toast(v.stage === 'drawing' ? `Drawing the animation: frame ${v.done} of ${v.total}…` : `Animation: ${v.stage}…`, 600000);
+    });
+    try {
+      const meta = await this.api.animImport(this.token, jobId, fps);
+      if (!meta) return;
+      const { addAnimation } = await import('./fxlibrary.js');
+      addAnimation(this, meta);
+      toast(`The animation is in, at the playhead. Move and size it like any graphic; ⌘Z takes it off.`, 6000);
+    } catch (e) {
+      toast(/Cancelled/.test(e.message) ? 'Import stopped.' : `Couldn’t import the animation: ${e.message}`, 9000);
+    } finally { off(); }
+  }
+  findShorts() { return openShorts(this); }
+  exportShorts(list) { return openExport(this, { shorts: list }); }
+  /** (1.20) Right-click a clip with sound: captions, or talking-text titles, for just that part. */
+  captionsFor(ids) { return autoCaptions(this, { clipIds: ids }); }
+  talkingTextFor(ids) { return openTalkingText(this, { clipIds: ids }); }
+  /** Green screen (1.19: REMOVE BACKGROUND by colour key, on the clip's Video tab). */
   greenScreen() {
     const c = this._visualClip('choose Green screen'); if (!c) return;
-    if (!(c.filters || []).some(f => f.type === 'chroma')) this.commit(() => { c.filters ||= []; c.filters.push({ id: uid('f'), type: 'chroma', color: '#00d000', tolerance: 0.12, softness: 0.08, spill: 0.6 }); });
-    this.revealSection('Filters');
-    toast('Green screen on. Pick the screen’s colour (blue screens too) and adjust Tolerance and Softness on the right. Put the new background on the track below.', 6000);
+    const m = mediaById(this.doc, c.media);
+    if (!(bgRemoved(c, m) && c.bgMethod === 'colour')) setBgRemoved(this, c, m, true, 'colour');
+    this.revealSection('Remove background');
   }
-  /** Background removal (no green screen needed): opens its controls on the selected video clip. */
+  /** ✂ Remove background (1.19): the switch on the clip's Video tab, turned on (automatic, unless it keys a colour). */
   removeBackground() {
     const c = this._visualClip('choose Remove background'); if (!c) return;
-    if (mediaById(this.doc, c.media)?.kind !== 'video') { toast('Remove background works on video clips. For a still picture, use Green screen.', 5000); return; }
-    this.revealSection('Background removal');
+    const m = mediaById(this.doc, c.media);
+    if (!bgRemoved(c, m)) setBgRemoved(this, c, m, true);
+    this.revealSection('Remove background');
   }
   /** Picture in picture: the selected clip small in a corner, rounded with a shadow; again moves it round the corners. */
   pictureInPicture(corner) {
@@ -883,6 +1047,7 @@ class App {
     } finally { this._importProg = null; dlg.close(); }
   }
   async _addImported(res, where) {
+    const binOnly = !!where?.bin; if (binOnly) where = null; // (1.21) into the media bin only, quietly (a picture for a box)
     if (!res || !res.length) { toast('Nothing in that could be imported. Reel takes videos, pictures, sound and ScreenFlow projects.', 5000); return; }
     res = await this._skipDuplicates(res);
     for (const r of res.filter(x => x.screenflowBuilt)) {
@@ -921,7 +1086,7 @@ class App {
     this._autoZoomDropped(dropped);
     // show where they landed: selected, and scrolled into view (a sound file can go to a track below the fold)
     if (placedIds.length) { this.select(placedIds, null); requestAnimationFrame(() => this.timeline.reveal(placedIds)); }
-    toast(placed ? `Added ${ok.length} file${ok.length > 1 ? 's' : ''} to the timeline.` : `Added ${ok.length} file${ok.length > 1 ? 's' : ''} to the Media list: drag ${ok.length > 1 ? 'them' : 'it'} onto the timeline (or drop files straight onto the timeline or the preview next time).`, 5000);
+    if (!binOnly) toast(placed ? `Added ${ok.length} file${ok.length > 1 ? 's' : ''} to the timeline.` : `Added ${ok.length} file${ok.length > 1 ? 's' : ''} to the Media list: drag ${ok.length > 1 ? 'them' : 'it'} onto the timeline (or drop files straight onto the timeline or the preview next time).`, 5000);
   }
   /** New project from a saved template (layout, titles, intro/outro, music: everything in it). */
   async openTemplates() {
@@ -940,9 +1105,36 @@ class App {
       };
       rows.prepend(el('div', { class: 'engr', text: 'Built in' }), el('div', { class: 'tpl-grid' }, ...STARTERS.map(st => el('button', { class: 'tpl-card', type: 'button', title: `New ${st.name} project: Titles, B-roll, Main video, Voice, Music and Sound FX tracks, a title card and an end card that fades out`, onclick: () => use(st) },
         el('span', { class: 'tpl-pic' }, starterThumb(st, 130)), el('b', { text: st.name }), el('small', { text: st.sub })))), el('div', { class: 'engr', text: 'Yours' }));
+      // (1.23) story templates: a project that starts with its plan (the parts you'll record, shown on the panel)
+      rows.prepend(el('div', { class: 'engr', text: 'Story: plan it, then record it' }), el('div', { class: 'tpl-grid story-grid' }, ...STORIES.map(sto => el('button', { class: 'tpl-card story-card', type: 'button', 'data-story': sto.id, title: sto.sub, onclick: () => { dlg.close(); this.newStory(sto); } },
+        el('span', { class: 'story-ico', text: sto.icon }), el('b', { text: sto.name }), el('small', { text: sto.sub })))));
     };
     await draw();
     dlg = modal('New from template', rows, [{ label: 'Close', onClick: c => c() }]);
+  }
+  /** (1.23) A story template: name its parts (and the two sides of a versus), then a new project that's ready to record them. */
+  async newStory(sto) {
+    const partsIn = el('textarea', { class: 'big story-parts', rows: 6, value: sto.parts.join('\n') });
+    const sideIn = (v, ph) => el('input', { type: 'text', value: v, placeholder: ph, maxlength: 30 });
+    const a = sideIn('', 'e.g. ProtoArt Studio'), b = sideIn('', 'e.g. DiffusionBee');
+    const body = el('div', { class: 'story-dialog' },
+      el('p', { class: 'note', text: sto.versus ? 'Your rounds, one a line. You’ll record the two apps side by side; press MARK on the recording panel as each round starts, and pick who won it right there.' : `Your ${sto.title.toLowerCase()}s, one a line. While you record, the panel shows which one you’re on; press MARK as the next one starts. Each lands on the ruler as a section with its name.` }),
+      sto.versus ? el('div', { class: 'row' }, el('label', { text: 'Left' }), a) : null,
+      sto.versus ? el('div', { class: 'row' }, el('label', { text: 'Right' }), b) : null,
+      el('div', { class: 'row' }, el('label', { text: sto.versus ? 'Rounds' : `${sto.title}s` }), partsIn));
+    modal(`New ${sto.name} video`, body, [
+      { label: 'Cancel', onClick: c => c() },
+      { label: 'Make it and record', cls: 'hw amber', id: 'story-ok', onClick: async c => {
+        c();
+        const plan = planFor(sto, partsIn.value, [a.value.trim(), b.value.trim()]);
+        if (this.doc && this.dirty) await this.save();
+        const yt = STARTERS.find(x => x.id === 'youtube');
+        if (!(await this.open(this._create(`${sto.name} ${new Date().toLocaleDateString()}`)))) return;
+        this.shapeNewDoc({ starter: yt });
+        this.commit(d => { d.plan = plan; d.style = sto.id; }); // (1.23: its style: titles, text and graphics in its look)
+        toast(`Ready: ${plan.parts.length} ${plan.title.toLowerCase()}s planned. Press RECORD; the panel shows each one as you go.`, 7000);
+      } },
+    ]);
   }
   async saveTemplate() {
     const name = await promptText('Save as template', 'New projects made from it start with everything in this one (clips, titles, music, layout, canvas size).', this.doc.name, 'Save');
@@ -970,7 +1162,7 @@ class App {
   }
   _audioTrack(doc, start, dur) {
     // audio goes on the lowest free track
-    for (let i = doc.tracks.length - 1; i >= 0; i--) if (isFree(doc, doc.tracks[i].id, start, dur)) return doc.tracks[i].id;
+    for (let i = doc.tracks.length - 1; i >= 0; i--) if (openTrack(doc, doc.tracks[i].id, start, dur)) return doc.tracks[i].id;
     return addTrack(doc).id;
   }
   /** Save a generated picture into the project's media; optionally place it at the playhead. */
@@ -1015,7 +1207,7 @@ class App {
     if (!list.length) return;
     const offs = recordingOffsets(this.doc, recId);
     const off = m => offs.get(m.id) ?? m.syncOff ?? 0, base = Math.min(...list.map(off));
-    const ORDER = { camera: 0, screen: 1, app: 2, mic: 3, system: 4 };
+    const ORDER = { camera: 0, screen2: 1, screen: 1, app: 2, mic: 3, system: 4 };
     const ids = [];
     this.commit(doc => {
       const g = list.length > 1 ? uid('g') : null;
@@ -1026,6 +1218,8 @@ class App {
         if (m.role === 'camera') Object.assign(c.props, { x: 0.86, y: 0.8, scale: 0.24, radius: 28, shadow: 36 });
         doc.clips.push(c); ids.push(c.id);
       }
+      const one = list.find(m => m.role === 'screen'), two = list.find(m => m.role === 'screen2');
+      if (one && two) { const by = m => doc.clips.find(c => ids.includes(c.id) && c.media === m.id); sideBySide(doc, [[by(one), one], [by(two), two]]); }
       this.selection = { clips: ids.slice(), action: null };
     });
     toast(`${list.length} files of the recording laid down in sync. They move together (UNGROUP to split them).`, 4500);
@@ -1047,7 +1241,7 @@ class App {
   }
 
   /** Lays out a finished recording: camera on top as picture-in-picture, screen below, sound under. */
-  addRecording(res, { cursorOffset, appLead = 0, pointerSeparate = false, keys = false, marks = [] }) {
+  addRecording(res, { cursorOffset, cursorOffset2 = null, appLead = 0, pointerSeparate = false, keys = false, marks = [], label = '', names: winNames = null }) {
     if (res.inputError) toast(res.inputError, 8000);
     const failed = res.media.filter(r => r.error);
     if (failed.length) toast(failed.map(f => `${f.role}: ${f.error}`).join('\n'), 8000);
@@ -1057,22 +1251,24 @@ class App {
     const recId = uid('r');
     this.commit(doc => {
       const at = duration(doc) ? duration(doc) + 0.5 : 0;
-      const names = { screen: 'Screen', camera: 'Camera', mic: 'Microphone', system: 'Computer audio' };
+      const names = { screen: winNames?.[0] || 'Screen', screen2: winNames?.[1] || 'Screen 2', camera: 'Camera', mic: 'Microphone', system: 'Computer audio' };
       const ms = {}, appMedia = [];
       for (const r of ok) {
         const m = { id: uid('m'), recording: recId, name: r.role === 'app' ? `${r.appName} ${stamp}` : `${names[r.role]} ${stamp}`, ...r };
         // when this file started in the recording, so picture and sound can always be put back in sync
         m.syncOff = r.role === 'app' ? -appLead : Number((res.offsets || {})[r.role]) || 0;
+        if (r.role === 'screen2' && res.cursor) { m.cursor = res.cursor; m.cursorWin = 'window2'; m.cursorOffset = Math.max(0, cursorOffset2 ?? cursorOffset ?? 0); if (pointerSeparate) m.pointerSeparate = true; if (res.cursorClicks) m.cursorClicks = res.cursorClicks; }
         if (r.role === 'screen' && res.cursor) { m.cursor = res.cursor; m.cursorOffset = Math.max(0, cursorOffset || 0); if (pointerSeparate) m.pointerSeparate = true; if (res.cursorClicks) m.cursorClicks = res.cursorClicks; if (res.cursorKeys) m.cursorKeys = res.cursorKeys; }
         doc.media.push(m);
         if (r.role === 'app') appMedia.push(m); else ms[r.role] = m;
       }
       // the screen sets the canvas size of a fresh project
-      if (!doc.clips.length && ms.screen && ms.screen.width) {
+      if (!doc.clips.length && ms.screen2) { doc.canvas.width = 1920; doc.canvas.height = 1080; } // (two windows: a 16:9 picture with both in it)
+      else if (!doc.clips.length && ms.screen && ms.screen.width) {
         const w = ms.screen.width, h = ms.screen.height, k = Math.min(1, 3840 / w, 2160 / h);
         doc.canvas.width = Math.round((w * k) / 2) * 2; doc.canvas.height = Math.round((h * k) / 2) * 2;
       }
-      const ordered = ['camera', 'screen', 'mic', 'system'].filter(r => ms[r]).map(r => ms[r]).concat(appMedia);
+      const ordered = ['camera', 'screen2', 'screen', 'mic', 'system'].filter(r => ms[r]).map(r => ms[r]).concat(appMedia);
       while (doc.tracks.length < ordered.length) addTrack(doc);
       const off = res.offsets || {};
       let ti = 0;
@@ -1083,9 +1279,10 @@ class App {
         // app sound starts as the files open, a moment before the recorders: trim that lead-in
         if (role === 'app' && appLead > 0 && appLead < c.duration) { c.in = appLead; c.duration -= appLead; }
         let track = null;
-        for (let i = ti; i < doc.tracks.length; i++) if (isFree(doc, doc.tracks[i].id, c.start, c.duration)) { track = doc.tracks[i].id; ti = i + 1; break; }
+        for (let i = ti; i < doc.tracks.length; i++) if (openTrack(doc, doc.tracks[i].id, c.start, c.duration)) { track = doc.tracks[i].id; ti = i + 1; break; }
         c.track = track || addTrack(doc).id;
         if (role === 'camera') Object.assign(c.props, { x: 0.86, y: 0.8, scale: 0.24, radius: 28, shadow: 36 });
+        if (role === 'screen2') c.cursor = m.pointerSeparate ? { show: true, pointer: 'arrow', scale: 1, clickStyle: 'none' } : null;
         if (role === 'screen') {
           c.cursor = m.pointerSeparate ? { show: true, pointer: 'arrow', scale: 1, clickStyle: 'none' } : null;
           if (keys) c.keystrokes = { show: true, hold: 1.5 }; // you asked for keystrokes, so show them
@@ -1095,6 +1292,8 @@ class App {
         doc.clips.push(c);
         placed.push(c.id);
       }
+      // (1.21) two windows: ① on the left, ② on the right
+      if (ms.screen2) { const by = r => doc.clips.find(c => placed.includes(c.id) && c.media === ms[r].id); sideBySide(doc, [[by('screen'), ms.screen], [by('screen2'), ms.screen2]]); }
       squareUpRecording(doc.clips.filter(c => placed.includes(c.id)), at);
       // markers you dropped while recording (⌥⇧⌘M), at the moment you pressed it
       const recStart = Math.min(...doc.clips.filter(c => placed.includes(c.id)).map(c => c.start));
@@ -1102,12 +1301,38 @@ class App {
       if (marks.length) doc.markers.sort((a, b) => a.t - b.t);
       // one recording's screen, camera and sound move together, like ScreenFlow (UNGROUP to split them)
       if (placed.length > 1) { const g = uid('g'); for (const c of doc.clips) if (placed.includes(c.id)) c.group = g; }
+      // (1.12) a label over it on the ruler, named as in the media list: drag the label to move the whole take
+      if (pref('recLabel') !== false) {
+        const mine = doc.clips.filter(c => placed.includes(c.id));
+        const t1 = Math.max(...mine.map(c => c.start + c.duration));
+        const recs = [...new Set(doc.media.map(m => m.recording).filter(Boolean))];
+        const n = recs.indexOf(recId) + 1;
+        (doc.labels ||= []).push({ id: uid('lb'), t0: recStart, t1, text: String(label || '').trim().slice(0, 60) || `Recording ${n} · ${stamp}`, color: LABEL_COLORS[(n - 1) % LABEL_COLORS.length][1], recording: recId });
+        doc.labels.sort((a, b) => a.t0 - b.t0);
+      }
       this.selection = { clips: placed.slice(), action: null };
+      // (1.23) recorded for a round put in at the playhead: it goes there (the rest moves over), not at the end
+      if (this._insertAt) {
+        doc.clips = doc.clips.filter(c => !placed.includes(c.id));
+        doc.labels = (doc.labels || []).filter(l => l.recording !== recId);
+        doc.markers = doc.markers.filter(k => !(k.mark && k.t >= recStart - 0.01));
+        const got = insertRecordingAt(doc, recId, this._insertAt.t);
+        this._insertAt.gap = got.gap;
+        this.selection = { clips: got.ids.slice(), action: null };
+      }
     });
+    if (this._insertAt) {
+      const ins = this._insertAt; this._insertAt = null;
+      this.save();
+      if (ins.gap && ins.part) import('./parts.js').then(v => v.addPartAt(this, [ins.t, ins.t + ins.gap], ins.part.name, ins.part.pic)); // (1.23: a step recorded for its place)
+      else if (ins.gap) import('./versus.js').then(v => v.addRound(this, { span: [ins.t, ins.t + ins.gap], name: ins.name, winner: ins.winner, auto: true }));
+      return recId;
+    }
     this.save();
     requestAnimationFrame(() => this.timeline.fit());
     toast(marks.length ? `Recording added to the timeline, with ${marks.length} marker${marks.length === 1 ? '' : 's'}.` : 'Recording added to the timeline.');
-    this.markClaps(recId).then(n => { if (this.doc && (n || marks.length)) openTakes(this); }); // takes from this recording: show them
+    this._clapsDone = this.markClaps(recId).then(n => { if (this.doc && (n || marks.length) && !this._versusNext) openTakes(this); }); // takes from this recording: show them
+    return recId;
   }
   /** After a recording: listen to its microphone for "clap clap clap" and mark (or cut) each one. */
   async markClaps(recId) {
@@ -1166,7 +1391,13 @@ class App {
     const move = d => this.commit(dd => { const k = dd.tracks.indexOf(tr); dd.tracks.splice(k + d, 0, dd.tracks.splice(k, 1)[0]); });
     popMenu(x, y, [
       ['Rename…', () => this.renameTrack(tr)],
+      [`🎨 Track colour…${tr.color ? ' (set)' : ''}`, () => import('./clipcolors.js').then(k => k.colorMenu(this, x, y, { track: tr }))],
       [tr.locked ? '🔓 Unlock track' : '🔒 Lock track (nothing on it can be changed)', () => this.toggleTrackLock(tr)],
+      // (1.23) the head's smaller keys, here in words (the new layout shows only mute, hide, lock and volume)
+      [tr.solo ? 'Solo off' : 'Solo (hear only this track)', () => this.commit(() => { tr.solo = !tr.solo; })],
+      [tr.fxOpen ? 'Close the effects rack' : `Effects (EQ, compressor, reverb…)${fx.length ? ` · ${fx.length}` : ''}`, () => this.commit(() => { tr.fxOpen = !tr.fxOpen; })],
+      [tr.lane ? 'Hide keyframes and automation' : 'Keyframes and automation (zoom, volume, pan)', () => this.commit(() => { tr.lane = tr.lane ? undefined : (tr.lastLane || (doc.clips.some(c => c.track === tr.id && (c.type !== 'media' || /video|image/.test(mediaById(doc, c.media)?.kind || ''))) ? 'zoom' : 'volume')); })],
+      [tr.noSpeed ? 'Show the speed controls on its clips' : 'Hide the speed controls on its clips', () => this.commit(() => { tr.noSpeed = !tr.noSpeed || undefined; })],
       i > 0 ? ['Move up', () => move(-1)] : null,
       i < doc.tracks.length - 1 ? ['Move down', () => move(1)] : null,
       null,
@@ -1179,6 +1410,14 @@ class App {
         for (const c of d.clips.filter(c => c.track === tr.id)) d.clips.push({ ...structuredClone(c), id: uid('c'), track: copy.id, group: undefined });
       })],
       null,
+      // (1.12) a Character track: new poses (☺ CHARACTER, Auto Edit) go on it, and its poses never get crossfades
+      [tr.character ? '✓ ☺ Character track (new poses go here): turn off' : '☺ Use for characters (new poses go on this track)', () => this.commit(d => { const t = d.tracks.find(k => k.id === tr.id); if (t.character) { delete t.character; delete t.autoTrack; } else { t.character = true; delete t.autoTrack; clearTrackTransitions(d, t.id); } })],
+      (doc.clips.filter(c => c.track === tr.id && (c.xfadeIn || c.xfadeOut || (c.transIn && c.transIn.type !== 'none') || (c.transOut && c.transOut.type !== 'none'))).length) ? [`Remove transitions & crossfades on this track (${doc.clips.filter(c => c.track === tr.id && (c.xfadeIn || c.xfadeOut || (c.transIn && c.transIn.type !== 'none') || (c.transOut && c.transOut.type !== 'none'))).length})`, () => { let k = 0; this.commit(d => { k = clearTrackTransitions(d, tr.id); }); toast(`Transitions and crossfades taken off ${k} clip${k === 1 ? '' : 's'} on “${tr.name || 'this track'}”.`, 3500); }] : null,
+      (() => {
+        // (1.12) the picture effects on its clips (looks, blur, levels, zooms, frames, pointer effects, corners and shadows)
+        const k = doc.clips.filter(c => c.track === tr.id && ((c.filters && (Array.isArray(c.filters) ? c.filters.length : Object.keys(c.filters).length)) || c.levels || c.frame || c.actions?.length || c.cursor || c.props?.radius || c.props?.shadow || c.props?.border)).length;
+        return k ? [`Remove picture effects on this track (${k} clip${k === 1 ? '' : 's'})`, () => { let m = 0; this.commit(d => { m = clearTrackEffects(d, tr.id); }); toast(`Looks, filters, zooms, frames, pointer effects, corners and shadows taken off ${m} clip${m === 1 ? '' : 's'} on “${tr.name || 'this track'}”. ⌘Z brings them back.`, 4500); }] : null;
+      })(),
       fx.length ? [fx.every(f => f.off) ? 'Turn all effects on' : 'Bypass all effects', () => this.commit(() => { const off = !fx.every(f => f.off); for (const f of fx) f.off = off; })] : null,
       [this.autoLevelOn(tr) ? '✓ Auto Level (on): even out the volume' : 'Auto Level: even out the volume', () => this.toggleAutoLevel(tr)],
       ...roleMenuItems(this, tr),
@@ -1194,6 +1433,22 @@ class App {
       doc.tracks.length > 1 ? [n ? `Delete track and its ${n} clip${n === 1 ? '' : 's'}…` : 'Delete track', () => this.removeTrack(tr)] : null,
       emptyTracks(doc).length && doc.tracks.length > 1 ? [`Delete empty tracks (${emptyTracks(doc).length})`, () => this.deleteEmptyTracks()] : null,
     ]);
+  }
+  /**
+   * (1.12) Markers made into splices: every clip under each one (on every track, so picture and sound stay in step)
+   * is spliced there, as SPLICE AT PLAYHEAD does. which: 'marks' (the ◆ Mark and ✂ Clap ones from recording),
+   * 'all', or one marker. The markers stay; locked clips aren't cut. One step: ⌘Z takes the splices back.
+   */
+  spliceAtMarkers(which = 'marks') {
+    const doc = this.doc; if (!doc) return;
+    const list = (typeof which === 'object' ? [which] : (doc.markers || []).filter(m => which === 'all' || m.mark || m.claps)).map(m => m.t).sort((a, b) => a - b);
+    if (!list.length) { toast(which === 'all' ? 'There are no markers.' : 'There are no ◆ Mark markers. Press ⌥⇧⌘M while recording to drop one.', 4500); return; }
+    let cuts = 0;
+    const at = new Set();
+    this.commit(d => { for (const t of list) { const made = split(d, t); if (made.length) { cuts++; at.add(t); } } });
+    if (!cuts) { toast(list.length === 1 ? 'Nothing to splice there: no clip under that marker (or it’s already a splice).' : 'Nothing to splice: no clips under those markers (or they’re already splices).', 4500); return; }
+    for (const t of at) this.timeline.spliceMark?.(t);
+    toast(`Spliced at ${cuts} marker${cuts === 1 ? '' : 's'}${cuts < list.length ? ` (${list.length - cuts} had nothing under them to cut)` : ''}. Each piece can now be moved, deleted or kept on its own; ⌘Z takes the splices back.`, 6000);
   }
   /** Delete all markers ('all') or just the clap / mark ones ('takes'). Asks first; ⌘Z brings them back. */
   async deleteMarkers(which = 'all') {
@@ -1256,7 +1511,7 @@ class App {
 
   cmd(name, arg) {
     const doc = this.doc, t = this.player.time, sel = this.selection.clips;
-    const needDoc = !['new', 'open', 'templates', 'home', 'about', 'settings', 'stop-recording', 'pause-recording', 'discard-recording', 'record', 'sound', 'toggle-smpte', 'explain', 'track-small', 'track-regular', 'track-large', 'toggle-scrub'].includes(name);
+    const needDoc = !['find-command', 'help-search', 'new', 'open', 'templates', 'home', 'about', 'settings', 'stop-recording', 'pause-recording', 'discard-recording', 'record', 'sound', 'toggle-smpte', 'explain', 'track-small', 'track-regular', 'track-large', 'toggle-scrub'].includes(name);
     if (needDoc && !doc) return;
     if (name.startsWith('label-')) return ops.setLabel(this, name.slice(6) === 'none' ? '' : name.slice(6));
     if (name.startsWith('remove-section:')) return ops.removeSection(this, name.slice(15));
@@ -1281,6 +1536,22 @@ class App {
       case 'export': return openExport(this);
       case 'about': return showAbout();
       case 'help-search': return showAbout('');
+      case 'find-shorts': return this.findShorts();
+      case 'versus': import('./versus.js').then(v => v.openVersus(this)); break;
+      case 'versus-clear': import('./versus.js').then(v => v.clearVersus(this)); break;
+      case 'versus-lineup': import('./versus.js').then(v => v.lineUp(this)); break;
+      case 'versus-join': import('./versus.js').then(v => v.joinVersus(this)); break;
+      case 'versus-round': import('./versus.js').then(v => v.addRound(this)); break;
+      case 'versus-reline': import('./versus.js').then(v => v.relineVersus(this)); break; // (1.23)
+      case 'part-here': import('./parts.js').then(v => v.insertPart(this)); break; // (1.23) ＋ STEP / CHAPTER / PART / MOMENT
+      case 'insert-story': { const b = document.querySelector('#btn-ins-story')?.getBoundingClientRect(); import('./inserts.js').then(v => v.openInsertMenu(this, b ? b.left : innerWidth / 2 - 120, b ? b.bottom + 4 : 120)); break; } // (1.23) ＋ INSERT
+      case 'story-items': import('./parts.js').then(v => v.itemsDialog(this)); break;
+      case 'hype-calm': case 'hype-lively': case 'hype-hype': import('./hype.js').then(h => h.setHype(this, ['hype-calm', 'hype-lively', 'hype-hype'].indexOf(name))); break; // (1.23)
+      case 'versus-arcade': case 'versus-clean': import('./versus.js').then(v => v.restyleVersus(this, name === 'versus-arcade' ? 'arcade' : 'clean')); break;
+      case 'import-animation': return this.importAnimation();
+      case 'characters': { this.library.showPresets('char'); const lib = $('#library'); if (lib) lib.scrollTop = 0; return; }
+      case 'toggle-layout': return setCalm(this, !calmOn());
+      case 'find-command': { const q = $('#help-q'); if (q) { q.focus(); q.select(); } return; }
       case 'troubleshoot': return showAbout('', 'fix');
       case 'explain': return this.explain.toggle();
       case 'sound': { const r = openMixer(this); setTimeout(() => labelNudge(this), 600); return r; }
@@ -1377,13 +1648,12 @@ class App {
         if (on) hint('clips', 'Drag across the timeline over each part you want to keep. Grey parts are left out. Press ✚ CLIPS again (or Esc) when you’re done.', 7000);
         return;
       }
-      case 'filler': {
-        const on = !this.timeline.filling;
-        this.timeline.setFilling(on);
-        if (on) hint('filler', 'Drag across each um (or uh) on the voice track, tightly from its start to its end. Click one to hear it; drag its edges to adjust. Then press 🎙 TEACH MY UMS and send them. Press 〰 FILLER again (or Esc) when you’re done.', 8000);
-        return;
-      }
       case 'clear-sections': return ops.clearSections(this);
+      case 'assemble-parts': return this.assemblePartsCmd();
+      case 'nest': return this.nestCmd();
+      case 'unnest': return this.unnestCmd();
+      case 'flip': return this.flipCmd();
+      case 'show-originals': { let ok = false; this.commit(d => { ok = showOriginals(d); }); toast(ok ? 'The original tracks are back; the parts’ tracks are hidden and muted (⌘Z to undo).' : 'Nothing to bring back.', 4000); return; }
       case 'copy-style': return ops.copyStyle(this);
       case 'writer': return openWriter(this);
       case 'stabilize': {
@@ -1447,8 +1717,13 @@ class App {
           this.selection.action = null; this.inspector.render(); return;
         }
         if (!sel.length) return;
+        // (1.22) a versus ROUND splash deleted takes that round out (and its point off the energy bars); a ROUND WON
+        // splash deleted leaves that round undecided. Read before they go.
+        const vsGone = sel.map(id => doc.clips.find(x => x.id === id)).filter(c => c?.versus && c.element && (c.element.kind === 'vsRound' || c.element.round))
+          .map(c => ({ tag: c.versus, kind: c.element.kind === 'vsRound' ? 'round' : 'won', i: Number((/Round (\d+)/.exec(c.name || '') || [])[1]) - 1 }));
         let res = null;
         this.commit(d => { res = remove(d, sel, name === 'ripple-delete' || !!pref('autoCloseGaps')); });
+        if (vsGone.length) import('./versus.js').then(v => v.piecesDeleted(this, vsGone));
         this.select([], null);
         if (res?.kept) toast(`Left ${res.kept === 1 ? 'the gap' : `${res.kept} gaps`} open so picture and sound stay in sync: part of the same recording (its ${'mic or screen'}) still plays there. Select both and delete them together to close it.`, 7000);
         return;
@@ -1501,11 +1776,10 @@ class App {
         toast(r.moved ? `Put ${r.moved} clip${r.moved === 1 ? '' : 's'} back in sync with ${r.moved === 1 ? 'its picture' : 'their pictures'}.${r.blocked ? ` ${r.blocked} couldn’t move: another clip is in the way.` : ''} (⌘Z undoes it.)` : r.blocked ? 'Another clip is in the way: move it, then try again.' : 'Everything is in sync.', 5000);
         return;
       }
-      case 'teach-ums': return teachUms(this, { onDone: () => refreshUms() });
       case 'master': return openMaster(this);
       case 'autoedit-clip': if (sel.length) return openClipAutoEdit(this, sel[0]); toast('Select a clip first (or right-click it).'); return;
       case 'marker': this.commit(d => { d.markers.push({ id: uid('k'), t, label: `Chapter ${d.markers.length + 1}` }); d.markers.sort((a, b) => a.t - b.t); }); return;
-      case 'insert-text': return this._insert(newTextClip(null, t, doc.name));
+      case 'insert-text': { const c = newTextClip(null, t, doc.name); const k = kitOf(doc); if (k) c.text = kitText(c.text, k); return this._insert(c); } // (1.23: in the project's style)
       case 'insert-callout': return this._insert(newCalloutClip(null, t));
       case 'insert-shape': return this._insert(newShapeClip(null, t));
       case 'markup': return this.markup.toggle();
@@ -2021,7 +2295,23 @@ class App {
       let focus = [];
       if (m.cursor) {
         const data = await api.readJson(token, m.cursor).catch(() => null);
-        for (let t = 0; t <= c.duration; t += 0.2) { const p = data && cursorAt(data, m.cursorOffset || 0, (c.in || 0) + t * (c.speed || 1), 0.3); if (p && p.x >= -0.02 && p.x <= 1.02 && p.y >= -0.02 && p.y <= 1.02) focus.push({ t, x: p.x, y: p.y, w: p.click != null ? 3 : 1 }); }
+        for (let t = 0; t <= c.duration; t += 0.2) { const p = data && cursorAt(data, m.cursorOffset || 0, (c.in || 0) + t * (c.speed || 1), 0.3, m.cursorWin); if (p && p.x >= -0.02 && p.x <= 1.02 && p.y >= -0.02 && p.y <= 1.02) focus.push({ t, x: p.x, y: p.y, w: p.click != null ? 3 : 1 }); }
+      }
+      if (!focus.length && m.kind === 'video' && api.facesFind) {
+        // (1.20) a camera shot: follow whoever is speaking (faces and mouths, on this Mac), shot by shot
+        try {
+          const from = c.in || 0, sp = c.speed || 1, to = from + c.duration * sp;
+          const off = api.onFacesProgress?.(v => onProgress?.((k + v) / watch.length));
+          let raw;
+          try { raw = await api.facesFind(token, m.file, from, to); } finally { off?.(); }
+          if (signal?.aborted) throw new Error('Cancelled');
+          // the file's seconds → the clip's
+          const sm = (raw || []).map(x => ({ ...x, t: (x.t - from) / sp })).filter(x => x.t >= -0.01 && x.t <= c.duration + 0.01);
+          const sf = speakerFocus(sm);
+          // faces in most of it: framed on them (otherwise on what moves, below)
+          if (sf.faces >= Math.max(3, sf.samples * 0.4)) { focus = sf.focus; plans.set(c.id + ':cuts', sf.cuts); }
+          else if (sf.cuts.length) plans.set(c.id + ':cuts', sf.cuts);
+        } catch (e) { if (e.message === 'Cancelled') throw e; /* the helper isn't there: follow movement instead */ }
       }
       if (!focus.length && m.kind === 'video') {
         // a time limit (as Auto Edit has): a clip that won't play smoothly stops there and is framed from what was
@@ -2197,6 +2487,9 @@ class App {
     $('#home-new').addEventListener('click', () => this.newProject(false));
     $('#home-open').addEventListener('click', () => this.cmd('open'));
     $('#home-template').addEventListener('click', () => this.cmd('templates'));
+    $('#btn-ins-story')?.addEventListener('click', () => this.cmd('insert-story'));
+    // (1.23) the arcade of video styles: slide to one, START, and it's set up to record
+    import('./arcade.js').then(a => a.mountArcade($('#home-arcade'), sto => this.newStory(sto))).catch(() => {});
     $('#btn-import').addEventListener('click', () => this.cmd('import'));
     $('#btn-sound').addEventListener('click', () => this.cmd('sound'));
     $('#btn-spectral').addEventListener('click', () => {
@@ -2217,20 +2510,16 @@ class App {
       popMenu(e.clientX, e.clientY, [
         ['🖼 Use this frame for the thumbnail…', () => this.cmd('thumb-from-frame')],
         ['▣ Picture in picture (selected clip)', () => this.cmd('pip')],
+        ['↔ Flip side to side (selected clip)', () => this.cmd('flip')],
       ]);
     });
     $('#btn-aiimage').addEventListener('click', () => this.cmd('aiimage'));
     $('#btn-voices').addEventListener('click', () => this.cmd('voices'));
     $('#btn-export').addEventListener('click', () => this.cmd('export'));
     $('#btn-help').addEventListener('click', () => this.cmd('about'));
-    // the search box next to HELP: start typing and the help opens with what you typed, searching as you go
+    // (1.19) the search box next to HELP finds things to do (every command, button and key) and the help
     const hq = $('#help-q');
-    if (hq) {
-      let t = 0;
-      const go = () => { clearTimeout(t); const v = hq.value; if (!v.trim()) return; hq.value = ''; hq.blur(); showAbout(v); };
-      hq.addEventListener('input', () => { clearTimeout(t); t = setTimeout(go, 900); }); // opens when you pause typing
-      hq.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); go(); } if (e.key === 'Escape') { hq.value = ''; hq.blur(); } });
-    }
+    if (hq) this.cmdSearch = installCommandSearch(this, hq, q => showAbout(q));
     $('#btn-close-project').addEventListener('click', () => this.cmd('home'));
     $('#btn-save-project').addEventListener('click', () => this.cmd('save'));
     this.explain = new Explain(this);
@@ -2276,7 +2565,7 @@ class App {
     this._proxyLabel(this.proxies.status());
     // + INSERT: one menu instead of a crowded strip (fits a 13-inch screen)
     const INSERT = [['insert-text', 'Text', '⇧⌘T'], ['titles', 'Title…', '⌥⌘T'], ['insert-callout', 'Callout', '⇧⌘C'], ['insert-shape', 'Arrow / box', ''],
-      ['annotate', 'Drawing', '⌥⌘D'], ['add-caption', 'Caption', '⌃⌘C'], ['tts', 'Speech from text…', ''], null,
+      ['annotate', 'Drawing', '⌥⌘D'], ['add-caption', 'Caption', '⌃⌘C'], ['tts', 'Speech from text…', ''], ['import-animation', 'Animation (HTML / HyperFrames)…', ''], ['versus', 'Versus video…', ''], null,
       ['insert-action', 'Zoom & pan action', '⌘K'], ['snapback', 'Snapback action', '⇧⌘K'], ['freeze', 'Freeze frame', '⌥F'], ['marker', 'Marker', 'M']];
     $('#btn-insert').addEventListener('click', e => {
       e.stopPropagation();
@@ -2289,10 +2578,15 @@ class App {
       setTimeout(() => window.addEventListener('pointerdown', off, true));
     });
     const name = $('#doc-name');
-    name.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } });
+    name.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); name.blur(); }
+      if (e.key === 'Escape') { e.preventDefault(); name.textContent = this.doc?.name || ''; name.blur(); }
+    });
     name.addEventListener('blur', () => {
       const v = name.textContent.trim().slice(0, 80);
       if (this.doc && v && v !== this.doc.name) this.commit(d => { d.name = v; });
+      // left empty: the name it had comes back (a project always has one)
+      if (this.doc && !v) name.textContent = this.doc.name;
       name.scrollLeft = 0; name.title = `${this.doc?.name || ''} — click to rename`;
     });
     window.addEventListener('keydown', e => this._key(e));
@@ -2363,8 +2657,8 @@ class App {
     const fps = this.doc.canvas.fps || 30;
     switch (e.key) {
       case ' ': e.preventDefault(); if (e.repeat) break; if (this.shuttle) { this.stopShuttle(); this.player.pause(); } else this.player.toggle(); break;
-      case 'ArrowLeft': e.preventDefault(); if (e.altKey) this.nudge(-1, e.shiftKey); else this.seek(this.player.time - (e.shiftKey ? 1 : 1 / fps)); break;
-      case 'ArrowRight': e.preventDefault(); if (e.altKey) this.nudge(1, e.shiftKey); else this.seek(this.player.time + (e.shiftKey ? 1 : 1 / fps)); break;
+      case 'ArrowLeft': e.preventDefault(); if (e.metaKey && !e.altKey && !e.shiftKey) this.jump?.(-1); else if (e.altKey) this.nudge(-1, e.shiftKey); else this.seek(this.player.time - (e.shiftKey ? 1 : 1 / fps)); break;
+      case 'ArrowRight': e.preventDefault(); if (e.metaKey && !e.altKey && !e.shiftKey) this.jump?.(1); else if (e.altKey) this.nudge(1, e.shiftKey); else this.seek(this.player.time + (e.shiftKey ? 1 : 1 / fps)); break;
       case 'a': case 'A': if (e.metaKey) { e.preventDefault(); this.cmd(e.shiftKey ? 'select-after' : 'select-all'); } else if (!e.ctrlKey && !e.altKey) this.timeline.setTool(e.shiftKey ? 'forward' : 'select'); break;
       case 't': case 'T': if (!e.metaKey && !e.ctrlKey && !e.altKey) this.timeline.setTool(this.timeline.tool === 'blade' ? 'select' : 'blade'); break;
       case 'Home': this.seek(0); break;
@@ -2372,7 +2666,7 @@ class App {
       case 's': case 'S': if (!e.metaKey) this.cmd('split'); break;
       case 'm': case 'M': if (!e.metaKey) this.cmd(e.shiftKey ? 'clip-marker' : 'marker'); break;
       case 'Backspace': case 'Delete': this.cmd(e.altKey ? 'close-gaps' : e.shiftKey ? 'ripple-delete' : 'delete'); break;
-      case 'Escape': if (this.dzEdit) { this.cmd('dynamic-zoom-done'); break; } if (this.zmEdit) { this.cmd('zoom-moves-done'); break; } if (this.timeline.marking) { this.timeline.setMarking(false); break; } if (this.timeline.filling) { this.timeline.setFilling(false); break; } this.select([], null); break;
+      case 'Escape': if (this.dzEdit) { this.cmd('dynamic-zoom-done'); break; } if (this.zmEdit) { this.cmd('zoom-moves-done'); break; } if (this.timeline.marking) { this.timeline.setMarking(false); break; } this.select([], null); break;
       case 'i': case 'I': if (!e.metaKey) this.cmd('mark-in'); break;
       case 'o': case 'O': if (!e.metaKey) this.cmd('mark-out'); break;
       case 'x': case 'X': if (!e.metaKey && !e.altKey && !e.ctrlKey) this.cmd('add-section'); break;
@@ -2380,6 +2674,8 @@ class App {
         // ⌥ changes the character on a Mac keyboard (⌥X types ≈), so match the physical key
         if (e.altKey && !e.metaKey && e.code === 'KeyX') { e.preventDefault(); this.cmd('clear-inout'); }
         else if (e.altKey && !e.metaKey && e.code === 'KeyF') { e.preventDefault(); this.cmd('freeze'); }
+        else if (e.altKey && e.metaKey && !e.shiftKey && e.code === 'KeyN') { e.preventDefault(); this.cmd('nest'); } // (1.16) ▣ nest / break apart
+        else if (e.altKey && e.metaKey && !e.shiftKey && e.code === 'KeyF') { e.preventDefault(); this.cmd('flip'); } // (1.12) ↔ flip side to side
         break;
       case '[': this.cmd('trim-front'); break;
       case ']': this.cmd('trim-end'); break;
@@ -2420,6 +2716,49 @@ function setSmartZoomPrefs(p) { try { localStorage.setItem(SZ_KEY, JSON.stringif
  * was recording, so the takes start and end together, still in sync, and moves them to start at `at`.
  * Only small differences (under 1.5 s) are trimmed; a clip that started much later is left as it is.
  */
+/**
+ * (1.23) A recording put in at `t`, whole (its screen, second window, camera and sound, in sync, grouped), with
+ * everything after it moved over to make room. Inside a commit. Returns { gap, ids } (its length, its clips).
+ */
+export function insertRecordingAt(doc, recId, t) {
+  // a recording (all its files together), or one video or sound from your media
+  const media = doc.media.filter(m => (m.recording === recId || m.id === recId) && m.kind !== 'image');
+  if (!media.length) return { gap: 0, ids: [] };
+  const off0 = Math.min(...media.map(m => (m.role === 'app' ? 0 : m.syncOff || 0)));
+  const end = Math.max(...media.map(m => (m.role === 'app' ? 0 : (m.syncOff || 0) - off0) + (m.duration || 0)));
+  let gap = Math.max(0.5, Math.round(end * 1000) / 1000);
+  const moved = new Set(openGap(doc, t, gap));
+  const labs0 = (doc.labels || []).filter(l => l.t0 >= t + gap - 0.03), marks0 = (doc.markers || []).filter(m => m.t >= t + gap - 0.03);
+  const order = ['camera', 'screen2', 'screen', 'mic', 'system', 'app'];
+  const placed = [];
+  for (const m of media.slice().sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role))) {
+    const c = newMediaClip(doc, m, null, t + (m.role === 'app' ? 0 : (m.syncOff || 0) - off0));
+    // the track this recording's kind of clip is on elsewhere (its screen where the screens are), else a free one
+    const same = doc.clips.filter(x => x.type === 'media' && !x.versus && mediaById(doc, x.media)?.role === m.role).map(x => x.track);
+    const tried = [...new Set(same), ...doc.tracks.map(tr => tr.id)];
+    c.track = tried.find(id => !doc.tracks.find(tr => tr.id === id)?.locked && openTrack(doc, id, c.start, c.duration) && !placed.some(p => p.track === id)) || addTrack(doc).id;
+    if (m.role === 'camera') Object.assign(c.props, { x: 0.86, y: 0.8, scale: 0.24, radius: 28, shadow: 36 });
+    if ((m.role === 'screen' || m.role === 'screen2') && m.pointerSeparate) c.cursor = { show: true, pointer: 'arrow', scale: 1, clickStyle: 'none' };
+    if (m.role === 'system' || m.role === 'app') c.audio.duck = 0.4;
+    c.name = m.name;
+    doc.clips.push(c);
+    placed.push(c);
+  }
+  const ms = Object.fromEntries(media.map(m => [m.role, m]));
+  if (ms.screen && ms.screen2) sideBySide(doc, [[placed.find(c => c.media === ms.screen.id), ms.screen], [placed.find(c => c.media === ms.screen2.id), ms.screen2]]);
+  squareUpRecording(placed, t);
+  if (placed.length > 1) { const g = uid('g'); for (const c of placed) c.group = g; }
+  // squared up a little shorter (its files' ends trimmed to match): the rest comes back to meet it, no gap
+  const real = Math.max(...placed.map(c => c.start + c.duration)) - t, back = gap - real;
+  if (back > 0.03) {
+    for (const c of doc.clips) if (moved.has(c.id)) c.start -= back;
+    for (const l of labs0) { l.t0 -= back; l.t1 -= back; }
+    for (const m of marks0) m.t -= back;
+    if (doc.range && doc.range.out > t + real) doc.range.out -= back;
+    gap = real;
+  }
+  return { gap, ids: placed.map(c => c.id) };
+}
 export function squareUpRecording(clips, at) {
   if (clips.length < 2) return;
   const MAX = 1.5;

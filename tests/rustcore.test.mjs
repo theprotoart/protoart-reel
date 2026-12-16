@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { RATE, train, findInSamples, packModel, unpackModel } from '../app/renderer/lib/umvoice.js';
+const RATE = 16000; // (1.16) the um matcher's rate: teaching Reel your ums is gone from the app; the core's matcher is checked for damaged jobs only
 
 const require = createRequire(import.meta.url);
 const core = require('../app/engine/core.js');
@@ -43,28 +43,11 @@ const quiet = sec => new Float32Array(Math.round(sec * RATE)).map(() => (rnd() *
 const cat = parts => { const o = new Float32Array(parts.reduce((s, p) => s + p.length, 0)); let k = 0; for (const p of parts) { o.set(p, k); k += p.length; } return o; };
 const sentence = sec => { const p = []; let t = 0, i = 0; while (t < sec) { const d = 0.08 + rnd() * 0.14; p.push(voice(d, OTHER[i % 3], { f0: 110 + rnd() * 25 })); t += d; i++; } return cat(p); };
 
-test('reel-core finds the same ums as the JavaScript, to the sample', { skip }, async () => {
-  const takes = [0.8, 0.5, 0.3].map((d, i) => ({ word: 'umm', samples: cat([quiet(0.3), voice(d, UMM, { f0: 105 + i * 10 }), quiet(0.3)]) }))
-    .concat([0.6, 0.4, 0.25].map((d, i) => ({ word: 'uh', samples: cat([quiet(0.3), voice(d, UH, { f0: 108 + i * 10 }), quiet(0.3)]) })));
-  // stored and read back, as Reel does: the prints the helper gets are the rounded ones
-  const model = unpackModel(packModel(train({ takes, speech: sentence(6) })));
-  const parts = [quiet(0.4)];
-  for (let k = 0; k < 12; k++) parts.push(sentence(1.5), quiet(0.3), voice(0.3 + (k % 4) * 0.12, k % 2 ? UH : UMM, { f0: 104 + k * 2 }), quiet(0.35));
-  const x = cat(parts);
-  const js = findInSamples(model, x);
-  const rs = await core.umFind(JSON.parse(packModel(model)), x);
-  assert.ok(js.length >= 8, `the JavaScript found ${js.length}`);
-  assert.equal(rs.length, js.length, JSON.stringify({ js: js.map(h => h.t), rs: rs.map(h => h.t) }));
-  rs.forEach((h, i) => {
-    assert.equal(h.t, js[i].t); assert.equal(h.end, js[i].end); assert.equal(h.word, js[i].word); assert.equal(h.sure, js[i].sure);
-    assert.ok(Math.abs(h.d - js[i].d) < 1e-6 * Math.max(1, js[i].d), `${h.d} vs ${js[i].d}`);
-  });
-});
-
 test('reel-core refuses a damaged job instead of trusting it', { skip }, async () => {
-  const good = core.encodeUmFind({ threshold: 1, words: [{ word: 'umm', prints: [[new Array(12).fill(0)]] }], nots: [] }, new Float32Array(1600));
-  await assert.rejects(core.run(good.subarray(0, good.length - 100)), /ended early|larger than the job/);
-  const lie = Buffer.from(good); lie.writeUInt32LE(0xffffffff, 'RCORE1\numfind\n'.length + 8); // claims 4 billion words
+  const name = Buffer.from('/tmp/none.wav'), len = Buffer.alloc(4); len.writeUInt32LE(name.length);
+  const good = Buffer.concat([Buffer.from('RCORE1\nanalyze\n'), len, name]);
+  await assert.rejects(core.run(good.subarray(0, good.length - 4)), /ended early|larger than the job/);
+  const lie = Buffer.from(good); lie.writeUInt32LE(0xffffffff, 'RCORE1\nanalyze\n'.length); // claims a 4 GB path
   await assert.rejects(core.run(lie), /larger than the job/);
   await assert.rejects(core.run(Buffer.from('hello')), /not a reel-core job|ended early/);
   assert.equal(await core.version(), want);
@@ -566,6 +549,81 @@ for (const target of [-14, null]) test(`reel-core masters a sound-only export (b
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('reel-core moves clips’ pitch the same as the JavaScript export, to the 24-bit sample (1.18)', { skip }, async t => {
+  const { stretch, pitchShift } = await import('../app/renderer/lib/stretch.js');
+  const { gainAt, panAt, panGains, spanStart, spanEnd } = await import('../app/renderer/model.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reel-pitch-'));
+  try {
+    let s2 = 9; const r = () => ((s2 = (s2 * 16807) % 2147483647) / 2147483647);
+    writeWav(path.join(dir, 'voice.wav'), { rate: 48000, channels: 2, bits: 16, frames: 48000 * 9, sample: (i, c) => 0.35 * Math.sin(i * (c ? 0.031 : 0.027)) * (0.6 + 0.4 * Math.sin(i * 0.0003)) + 0.1 * (r() - 0.5) });
+    writeWav(path.join(dir, 'music.wav'), { rate: 44100, channels: 1, bits: 24, frames: 44100 * 10, sample: i => 0.4 * Math.sin(i * 0.011) * Math.sin(i * 0.0002) });
+    const doc = mixDoc();
+    doc.clips[0].audio.pitch = 3; // its pitch alone, speed as it is
+    doc.clips[1].audio.keepPitch = true; doc.clips[1].audio.pitch = -4.5; // sped up, pitch kept, then moved down
+    doc.clips.push({ id: 'e', type: 'media', media: 'm2', track: 't3', start: 1.5, in: 2, duration: 3, speed: 1.3, audio: { volume: 0.7, pan: -0.3, fadeIn: 0.2, keepPitch: false, pitch: 7 } }); // tape, then moved up
+    const from = 0.3, to = 6.9;
+    const { job, why } = exportMixJob(doc, from, to, { codec: 'wav', bitrate: 192000 });
+    assert.ok(job && job.pitch && job.pitch.filter(p => p.semis).length === 3, why);
+    const RATE = 48000, BLOCK = 1024, chain = new FxChain(RATE).setup(doc.mixFx);
+    const srcs = await Promise.all(job.sources.map(f => jsAudio(path.join(dir, f))));
+    // export-worker.js stretchedOf, with its pitch moved
+    const heard = doc.clips.filter(c => job.sources.includes(doc.media.find(m => m.id === c.media).file));
+    const st = new Map();
+    for (const c of heard) {
+      if (!Number(c.audio?.pitch)) continue;
+      const src = srcs[job.sources.indexOf(doc.media.find(m => m.id === c.media).file)], speed = c.speed || 1, srcLen = c.duration * speed;
+      const a0 = Math.floor((c.in || 0) * src.rate), n = Math.ceil(srcLen * src.rate) + 4, pcm = await src.read(a0, n), outN = Math.ceil(srcLen * RATE), ratio = src.rate / RATE;
+      const res = pcm.slice(0, 2).map(ch => { const o = new Float32Array(outN); for (let i = 0; i < outN; i++) { const p = i * ratio, k = Math.floor(p), f = p - k; o[i] = (ch[k] ?? 0) * (1 - f) + (ch[k + 1] ?? ch[k] ?? 0) * f; } return o; });
+      let out;
+      if (c.audio?.keepPitch === false && speed !== 1) { const outLen = Math.ceil(c.duration * RATE); out = res.map(ch => { const o = new Float32Array(outLen); for (let i = 0; i < outLen; i++) { const p = i * speed, k = Math.floor(p), f = p - k; o[i] = (ch[k] ?? 0) * (1 - f) + (ch[k + 1] ?? ch[k] ?? 0) * f; } return o; }); }
+      else out = stretch(res, speed, RATE);
+      out = pitchShift(out, c.audio.pitch, RATE);
+      st.set(c.id, { L: out[0], R: out[1] || out[0] });
+    }
+    const want = Buffer.alloc(job.total * 6);
+    const ord = job.stretch.order, np = job.plans.length;
+    const stretchedClips = heard.filter(c => st.has(c.id)), plainClips = heard.filter(c => !st.has(c.id));
+    for (let pos = 0, o = 0; pos < job.total; pos += BLOCK) {
+      const n = BLOCK, L = new Float32Array(n), R = new Float32Array(n), t0 = from + pos / RATE, t1 = t0 + n / RATE;
+      for (const k of ord) {
+        const c = k >= np ? stretchedClips[k - np] : plainClips[k];
+        if (spanEnd(c) <= t0 || spanStart(c) >= t1) continue;
+        if (k >= np) {
+          const v = st.get(c.id), cs = spanStart(c), ce = spanEnd(c);
+          const firstOut = Math.max(0, Math.ceil((cs - t0) * RATE)), lastOut = Math.min(n, Math.floor((ce - t0) * RATE));
+          let g = 0, pg = [1, 1];
+          for (let i = firstOut; i < lastOut; i++) {
+            const lt = t0 + i / RATE - c.start, idx = Math.round(lt * RATE);
+            if ((i - firstOut) % 256 === 0) { g = gainAt(doc, c, lt); pg = panGains(panAt(doc, c, lt)); }
+            L[i] += (v.L[idx] ?? 0) * g * pg[0]; R[i] += (v.R[idx] ?? 0) * g * pg[1];
+          }
+          continue;
+        }
+        const p = job.plans[k];
+        const src = srcs[p.src], range = sourceRange(p, pos, n, RATE, src.rate);
+        if (range) mixClip(L, R, pos, n, p, await src.read(range[0], range[1] - range[0]), range[0], RATE, src.rate);
+      }
+      for (let i = 0; i < n; i++) { L[i] *= job.mixGain; R[i] *= job.mixGain; }
+      for (let q = 0; q < n; q += 512) chain.process(L.subarray(q, Math.min(n, q + 512)), R.subarray(q, Math.min(n, q + 512)));
+      softClip(L, R);
+      const kk = Math.min(n, job.total - pos);
+      for (let i = 0; i < kk; i++) for (const v of [L[i], R[i]]) want.writeIntLE(pcm24(v), (o++) * 3, 3);
+    }
+    srcs.forEach(a => a.close());
+    const out = path.join(dir, 'out.wav');
+    await core.mix({ ...job, sources: job.sources.map(f => path.join(dir, f)) }, out, () => {});
+    const got = fs.readFileSync(out);
+    assert.equal(got.length, 44 + want.length);
+    let diff = 0, worst = 0, loud = 0;
+    for (let i = 0; i < job.total * 2; i++) { const a = got.readIntLE(44 + i * 3, 3), b = want.readIntLE(i * 3, 3); if (Math.abs(b) > 1000) loud++; if (a !== b) { diff++; worst = Math.max(worst, Math.abs(a - b)); } }
+    assert.ok(loud > job.total / 2, 'the mix has sound in it');
+    assert.ok(worst <= 1 && diff < job.total * 2 * 1e-4, `${diff} samples differ, by up to ${worst}`);
+    t.diagnostic(`3 pitched clips (alone, sped up, tape); ${diff} of ${job.total * 2} samples differ (by up to ${worst})`);
+    // a damaged pitch is refused
+    await assert.rejects(core.mix({ ...job, sources: job.sources.map(f => path.join(dir, f)), pitch: job.pitch.map(p => ({ ...p, semis: 99 })) }, path.join(dir, 'bad.wav'), () => {}), /bad pitch/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('what the core can\'t mix yet goes to the JavaScript export, with the reason', () => {
   const doc = mixDoc();
   assert.ok(exportMixJob(doc, 0, 5, { codec: 'wav' }).job);
@@ -588,20 +646,6 @@ test('what the core can\'t mix yet goes to the JavaScript export, with the reaso
   // a bypassed limiter is simply not there
   const off = mixDoc(); off.mixFx[0].off = true;
   assert.deepEqual(exportMixJob(off, 0, 5, { codec: 'wav' }).job.limiters, []);
-});
-
-test('reel-core finds the same soft sounds you taught (breaths) as the JavaScript', { skip }, async () => {
-  const breath = sec => { const n = Math.round(sec * RATE), o = new Float32Array(n); let y1 = 0; for (let i = 0; i < n; i++) { y1 = 0.6 * y1 + (rnd() * 2 - 1); o[i] = y1 * 0.012 * Math.sin(Math.PI * i / n); } return o; };
-  const { addTake } = await import('../app/renderer/lib/umvoice.js');
-  let m = train({ takes: [0.7, 0.45, 0.3].map(d => ({ word: 'umm', samples: cat([quiet(0.2), voice(d, UMM), quiet(0.2)]) })), speech: sentence(5) });
-  for (const d of [0.5, 0.4, 0.6]) m = addTake(m, 'breath', cat([quiet(0.15), breath(d), quiet(0.15)]), null);
-  m = unpackModel(packModel(m));
-  const parts = [quiet(0.3)];
-  for (let k = 0; k < 8; k++) parts.push(sentence(1.6), quiet(0.25), k % 2 ? breath(0.35 + k * 0.03) : voice(0.4, UMM, { f0: 106 + k }), quiet(0.3));
-  const x = cat(parts);
-  const js = findInSamples(m, x), rs = await core.umFind(JSON.parse(packModel(m)), x);
-  assert.ok(js.some(h => h.word === 'breath'), 'breaths found');
-  assert.deepEqual(rs.map(h => [h.t, h.end, h.word, h.sure]), js.map(h => [h.t, h.end, h.word, h.sure]));
 });
 
 // ---------------------------------------------------------------- step 5 begins: the core reads video files itself
@@ -792,6 +836,19 @@ test('a transition through a shape (barn doors, iris…) is drawn by the core (1
   assert.ok(Math.min(...xs) > 0 && Math.max(...xs) < 64, 'the doors part from the middle');
   assert.ok(maskShapes({ type: 'iris', k: 0.5 }, 64, 36)[0].circle, 'the iris is a circle');
   assert.equal(maskShapes({ type: 'blinds', k: 0.5 }, 64, 36).length, 8);
+});
+
+test('a dimming call-out wants the 1.21 core, which draws its dimming (not a whole frame\u2019s picture of black)', () => {
+  const media = [{ id: 'scr', kind: 'video', width: 128, height: 72 }];
+  const d = frameDoc([{ media: 'scr' }], media);
+  d.tracks.push({ id: 'tc' });
+  d.clips.unshift({ id: 'co', type: 'callout', track: 'tc', start: 0, duration: 5, props: {}, callout: { shape: 'rect', x: 0.5, y: 0.5, w: 0.4, h: 0.4, dim: 0.7, blur: 6, zoom: 1.5 } });
+  const p = framePlan(d, 1, 64, 36);
+  assert.ok(!p.why && p.overlay && p.needs13 && p.needs21, p.why);
+  // blur alone: no dimming, so not the 1.21 core's
+  d.clips[0].callout = { ...d.clips[0].callout, dim: 0 };
+  const q = framePlan(d, 1, 64, 36);
+  assert.ok(!q.why && q.needs13 && !q.needs21);
 });
 
 test('a background graphic gets its own place in the core\u2019s stack, for the editor to draw into (1.13)', () => {

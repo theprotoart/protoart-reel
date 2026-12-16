@@ -7,6 +7,8 @@
 <link rel="stylesheet" href="reel.css">
 <link rel="stylesheet" href="gear.css">
 <link rel="stylesheet" href="theme-light.css">
+<link rel="stylesheet" href="calm.css">
+<link rel="stylesheet" href="arcade.css">
 </head>
 <body>
 <div id="titlebar" class="drag">
@@ -16,6 +18,8 @@
   <div id="doc-name" class="no-drag"></div>
   <button id="btn-save-project" class="hw no-drag hidden" title="Save this project (⌘S). The SAVED lamp lights when everything is saved.">SAVE</button>
   <button id="btn-close-project" class="hw eject no-drag hidden" title="Close this project and go back to Projects (⌘W). It saves first."><span class="ej">⏏</span>CLOSE</button>
+  <button id="btn-frame-guide" class="hw no-drag hidden" title="FRAME GUIDE: a faint green box on the picture showing what a vertical (9:16), 4:5 or square version keeps, so you can frame your clips for TikTok, Reels and Shorts. Only on screen, never exported (⌥⌘G)."><span class="fg-ico"></span><span class="fg-word">FRAME GUIDE</span></button>
+  <span id="jump-box" class="jump-box no-drag hidden" title="Jump between the parts kept for Auto Edit (or your selected clips, markers or cuts)"><button id="btn-jump-prev" class="hw" aria-label="Previous">◀</button><span id="jump-label" class="jump-label">PART 1/1</span><button id="btn-jump-next" class="hw" aria-label="Next">▶</button></span>
   <div class="spacer"></div>
   <div id="title-actions" class="no-drag">
     <button id="btn-record" class="rec-btn" title="New recording (⌘R)"><span class="dot"></span><span class="rk-word">REC</span><span class="rk-sub">SCREEN · CAMERA · MIC</span></button>
@@ -54,6 +58,7 @@
       <p class="home-drop note">Or just <b>drag a video file onto this window</b>. ScreenFlow projects, pictures and sound work too.</p>
     </div>
   </div>
+  <div id="home-arcade"></div>
   <div class="projects-head"><h3 class="engr">Projects</h3>
     <button class="hw" id="proj-pickmode" title="Pick several projects to delete at once">SELECT…</button><span class="engr small sel-hint">or drag across · ⌘-click / ⇧-click · ⌫ to trash</span>
     <div id="proj-selbar" class="hidden"><span id="proj-selcount"></span>
@@ -103,12 +108,20 @@
       </span>
     </span>
     <span class="sep"></span>
+    <span class="story-keys">
+    <button class="tool ins-key" id="btn-ins-story" title="Put something in at the playhead: tips, ratings, quotes, an instant replay, a countdown… (your style’s first)">＋ INSERT ▾</button>
+    <button class="tool part-key" data-cmd="part-here" title="A new step (or chapter, part, moment) here: its title, and everything after it moves over if you put a recording in">＋ STEP</button>
+    <button class="tool vs-round-key" data-cmd="versus-round" title="Versus round: the clip you've selected (or the section at the playhead) becomes a round: ROUND splash, who won, the energy bars and the results">⚔ VS ROUND</button>
+    <button class="tool vs-resync-key" data-cmd="versus-reline" title="Resync graphics &amp; sounds: puts every versus graphic and its sound back in line with your ⚔ rounds">⟲ RESYNC</button>
+    </span>
     <button class="tool insert-btn" id="btn-insert" title="Add text, titles, callouts, arrows, drawings, captions, speech, actions or markers">+ INSERT ▾</button>
     <button class="tool pip-key" data-cmd="pip" title="Picture in picture: the selected video or picture small in a corner over the main video (press again for the next corner). The inspector has a corner for each, and FULL to undo it.">▣ PiP</button>
     <span class="sep"></span>
     <span class="tgroup" title="Transitions, presets, Smart Zoom, time-lapse and vertical">
       <button class="tool tgroup-btn" type="button">EFFECTS ▾</button>
       <span class="tgroup-items" hidden>
+        <button class="tool" data-cmd="remove-background" title="Remove the background of the selected picture or video (the switch on its Video tab): automatically, or by a colour key for a green screen">✂ Remove background</button>
+        <hr>
         <button class="tool" data-cmd="transitions" title="Transitions &amp; fades">⧓ Transitions &amp; fades</button>
         <button class="tool" data-cmd="styles" title="STYLE PACKS: a whole look in one click: documentary, soda ad, trailer, VHS, sports, travel or news. Transitions, colour, titles, graphics, sounds, cuts on the beat">🎬 Style packs</button>
         <button class="tool" data-cmd="film-cuts" title="FILM CUTS: L-cut, J-cut, smash cut, jump cut, cut on action, cutaway, cross-cut">🎞 Film cuts (L-cut, J-cut…)</button>
@@ -117,8 +130,6 @@
         <hr>
         <button class="tool" data-cmd="match-colour" title="Make the selected clips look like another shot: the same warmth, brightness and contrast">🎨 Match colour…</button>
         <button class="tool" data-cmd="colour-wheels" title="Colour wheels for the selected clip: shadows, midtones and highlights">◐ Colour wheels</button>
-        <button class="tool" data-cmd="green-screen" title="Key out a green (or blue) screen behind the selected clip">🟩 Green screen</button>
-        <button class="tool" data-cmd="remove-background" title="Cut a person out of their background, no green screen needed">✂ Remove background</button>
         <button class="tool" data-cmd="stabilize" title="Smooth out a shaky camera on the selected video clip">🎥 Stabilize</button>
         <hr>
         <button class="tool" data-cmd="punch-zoom" title="Punch in on an area: drag a box on the preview and the picture pushes in on it at the playhead, holds, and comes back out">🎯 Punch in on an area</button>
@@ -126,6 +137,7 @@
         <button class="tool" data-cmd="auto-zoom" title="Smart Zoom">Smart Zoom</button>
         <button class="tool" data-cmd="timelapse" title="Time-lapse">Time-lapse</button>
         <button class="tool" data-cmd="make-vertical" title="Make Vertical">Make vertical (9:16)</button>
+        <button class="tool" data-cmd="find-shorts" title="Find the best moments of a long video, several at once, ranked and titled, to export as vertical shorts in one batch (the edit isn’t cut)">✂ Find Shorts…</button>
       </span>
     </span>
     <span class="tgroup" title="Voice over, ADR and takes">
@@ -135,7 +147,6 @@
         <button class="tool" data-cmd="adr-align" title="ADR — Align to Guide (⌥⌘A)">ADR: align to guide…</button>
         <button class="tool" data-cmd="takes" title="Takes">✂ Takes…</button>
         <button class="tool" data-cmd="ums" title="Filler words: list every um, uh, filler word and sound you taught Reel, to keep or cut (⌥⌘U)">💬 Filler words…</button>
-        <button class="tool" data-cmd="teach-ums" title="Record your um and uh a few times: Reel learns them in your voice and finds them in Ums and Auto Edit">🎙 Teach Reel your ums…</button>
         <button class="tool" data-cmd="find-claps" title="Find clap markers">Find clap markers…</button>
         <button class="tool" data-cmd="bleep" title="Bleep (or mute) the swearing in a podcast or interview: Reel listens, finds the swear words and bleeps them; captions show them starred">🤬 Bleep swearing…</button>
         <button class="tool" data-cmd="ghost" title="Isolate a sound: type what you hear (dog barking, keyboard typing, music…) and pull just that out of the selected clip, or take it out. SAM-Audio on this Mac, like AudioGhost AI">👻 Isolate or remove a sound…</button>
@@ -154,7 +165,9 @@
       </span>
     </span>
     <button class="tool keep-part-btn role-keep" data-cmd="keep-part" title="CLIPS: press, then drag across the timeline over each part of a long video you want. AUTO EDIT uses only those parts and blends them into one edit. Press again (or Esc) when you’re done.">✚ CLIPS</button>
-    <button class="tool filler-btn role-filler" data-cmd="filler" title="FILLER: press, then drag across each um or uh on the voice track. Click one to hear it, drag its edges to fit it. Then 🎙 TEACH MY UMS sends them, so Reel learns that voice (a guest's too). Press again (or Esc) when you’re done."><span class="zz" aria-hidden="true"></span>FILLER</button>
+    <button class="tool nest-btn" data-cmd="nest" title="▣ NEST: fold the selected clips into one nested clip that moves, trims, splits and deletes as one (⌥⌘N). With a nested clip selected: break it apart again.">▣ NEST</button>
+    <button class="tool flip-btn" data-cmd="flip" title="↔ FLIP: mirrors the selected picture or video side to side, so a person or character faces the other way (⌥⌘F). Press again to put it back.">↔ FLIP</button>
+    <button class="tool vo-parts-btn role-vo" data-cmd="voice-over" title="🎙 VOICE-OVER: record your voice from the playhead. The take goes on a Voice-over track of its own; nothing else in the edit changes. (To put clips together into one compound clip first, use PARTS ▾ › Put parts together.)">🎙 VOICE-OVER</button>
     <button class="tool callouts-key" data-cmd="callouts-browser" title="GRAPHICS: Like, Subscribe, the bell, Follow, comment prompts, lower thirds, arrows, starbursts, charts… in the left panel. Drag one onto the timeline where you want it, or click to add it at the playhead.">✦ GRAPHICS</button>
     <span class="tgroup parts-group" title="Set In and Out, keep In–Out as a part, and select ranges">
       <button class="tool tgroup-btn" type="button">PARTS ▾</button>
@@ -162,6 +175,7 @@
         <button class="tool" data-cmd="mark-in" title="In (I)">[ Set In</button>
         <button class="tool" data-cmd="mark-out" title="Out (O)">Set Out ]</button>
         <button class="tool sec-btn" data-cmd="add-section" title="Keep In–Out as a part (X)">+ Keep In–Out as a part</button>
+        <button class="tool" data-cmd="assemble-parts" title="A compound clip: the parts kept (the green PART boxes, or the selected clips) copied end to end into one nested clip on a new track, with the other tracks hidden and muted. Your original edit isn’t changed: ⌘Z, or right-click the ruler › Show the original tracks, brings it back.">▣ Put parts together (compound clip)</button>
         <button class="tool" data-cmd="move-section" title="Move the In–Out section somewhere else in the edit (or drag a 🏷 label on the ruler: everything under it moves)">↔ Move In–Out section…</button>
         <button class="tool" data-cmd="select-all" title="Select every clip (⌘A)">Select all</button>
         <button class="tool" data-cmd="select-after" title="Select everything from the playhead on (⇧⌘A)">Select from playhead ▸</button>
@@ -200,7 +214,7 @@
     <div id="tl-scroll">
       <div id="tl-ruler"><canvas id="ruler"></canvas></div>
       <div id="tl-tracks"></div>
-      <div id="playhead"><div class="ph-head"></div></div>
+      <div id="playhead"><div class="ph-head"></div><button type="button" class="ph-add" title="A new round here, at the playhead">⚔ ＋ ROUND</button></div>
     </div>
   </div>
 </section>

@@ -4,6 +4,7 @@
 import { el, modal, toast, selectRow } from './ui.js';
 import { newTextClip, newShapeClip, isFree, addTrack, uid, TEXT_DEFAULTS } from './model.js';
 import { drawFrame } from './compositor.js';
+import { kitOf, kitText, kitShape } from './lib/stylekit.js';
 
 const T = (content, text, props = {}) => ({ kind: 'text', content, text, props });
 const R = (shape, props = {}) => ({ kind: 'shape', shape, props });
@@ -39,21 +40,21 @@ export const TEMPLATES = [
     T('Subscribe', { size: 40, weight: 700, anim: 'fade', shadow: 8 }, { x: 0.73, y: 0.84 })] },
 ];
 
-function clipsFor(tpl, start) {
+function clipsFor(tpl, start, kit = null) { // (1.23: kit: the project's style, its fonts and colours)
   return tpl.items.map(it => {
     const c = it.kind === 'text' ? newTextClip(null, start, it.content) : newShapeClip(null, start);
     c.duration = tpl.dur;
-    if (it.kind === 'text') { c.text = { ...TEXT_DEFAULTS, ...it.text, content: it.content }; c.name = it.content.slice(0, 24); }
-    else { c.shape = { ...c.shape, ...it.shape }; c.name = 'Box'; }
+    if (it.kind === 'text') { c.text = kitText({ ...TEXT_DEFAULTS, ...it.text, content: it.content }, kit); c.name = it.content.slice(0, 24); }
+    else { c.shape = kitShape({ ...c.shape, ...it.shape }, kit); c.name = 'Box'; }
     Object.assign(c.props, it.props);
     return c;
   });
 }
 
-function preview(tpl, w = 288) {
+function preview(tpl, w = 288, kit = null) {
   const h = Math.round(w * 9 / 16);
   const cv = el('canvas', { width: w, height: h });
-  const clips = clipsFor(tpl, 0);
+  const clips = clipsFor(tpl, 0, kit);
   // later pieces sit on higher tracks (drawn on top), as in the timeline
   const tracks = clips.map((_, i) => ({ id: 't' + i })).reverse();
   clips.forEach((c, i) => { c.track = 't' + i; });
@@ -69,15 +70,20 @@ export function openTitles(app) {
   const doc = app.doc;
   if (!doc) return;
   const grid = el('div', { class: 'title-grid' });
-  const dlg = modal('Titles', el('div', {}, el('p', { class: 'note', text: 'Pick a title to add at the playhead. Every piece is a normal text or box clip you can restyle.' }), grid), [{ label: 'Close', onClick: c => c() }], { wide: true });
-  for (const tpl of TEMPLATES) {
-    const card = el('button', { class: 'title-card', title: `Add “${tpl.name}”` }, preview(tpl), el('span', { class: 'engr', text: tpl.name }));
+  // (1.23) the project's style: titles come in its fonts and colours; MY STYLE off shows them as made
+  const kit0 = kitOf(doc);
+  let useKit = !!kit0;
+  const kitBtn = kit0 ? el('button', { class: 'tool on', type: 'button', text: `★ MY STYLE: ${kit0.name.toUpperCase()}`, title: 'Titles in your project’s style. Off: each as it was made', onclick: () => { useKit = !useKit; kitBtn.classList.toggle('on', useKit); kitBtn.textContent = useKit ? `★ MY STYLE: ${kit0.name.toUpperCase()}` : '★ MY STYLE: OFF (AS MADE)'; fill(); } }) : null;
+  const dlg = modal('Titles', el('div', {}, el('p', { class: 'note', text: 'Pick a title to add at the playhead. Every piece is a normal text or box clip you can restyle.' }), kitBtn, grid), [{ label: 'Close', onClick: c => c() }], { wide: true });
+  function fill() { grid.replaceChildren(); for (const tpl of TEMPLATES) {
+    const kit = useKit ? kit0 : null;
+    const card = el('button', { class: 'title-card', title: `Add “${tpl.name}”` }, preview(tpl, 288, kit), el('span', { class: 'engr', text: tpl.name }));
     card.addEventListener('click', () => {
       const t = app.player.time, ids = [];
       app.commit(d => {
         // top tracks first; add tracks above when they're busy
         // later pieces go on higher tracks so text sits on top of its box
-        const made = clipsFor(tpl, t);
+        const made = clipsFor(tpl, t, kit);
         let above = d.tracks.length;
         [...made].forEach((c, i) => {
           let tr = null;
@@ -93,7 +99,8 @@ export function openTitles(app) {
       toast(`${tpl.name} added. The pieces are grouped; click one to select them all.`);
     });
     grid.append(card);
-  }
+  } }
+  fill();
 }
 
 // ------------------------------------------------------------------ saved text styles

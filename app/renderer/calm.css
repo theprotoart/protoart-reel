@@ -1,0 +1,263 @@
+/* (1.21) The new layout (calm.js). Everything here is scoped to body.calm (and .editing for the editor), so the
+   classic layout is untouched while it's off. Flat controls, sentence case, one amber accent for the main action. */
+
+#calm-export, #calm-add, #calm-quick, .calm-undo, .calm-redo, #calm-record, #calm-home { display: none; }
+body.calm #btn-layout { display: none; }
+
+/* ---- the top bar: the deck's own plate and keys; the name, Undo, Redo, Save, search, Export ---- */
+body.calm.editing #mode-switch,
+body.calm.editing #header-lamps,
+body.calm.editing .brand-plate .bm,
+body.calm.editing #guide,
+body.calm.editing #btn-frame-guide,
+body.calm.editing #btn-close-project,
+body.calm.editing #jump-box { display: none !important; }
+body.calm.editing #title-actions > :not(#calm-export):not(#help-q):not(#btn-help):not(#btn-save-project):not(.calm-undo):not(.calm-redo):not(#calm-record) { display: none !important; }
+body.calm.editing #calm-home { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; font-size: 11px; letter-spacing: .12em; flex: none; }
+body.calm.editing #calm-record { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 16px; font-size: 12px; letter-spacing: .1em; }
+#calm-record .rec-dot { width: 11px; height: 11px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #ff8a7a, #e0281a 60%, #8a0f08); box-shadow: 0 0 8px rgba(255,60,40,.75); }
+#calm-record:hover .rec-dot { box-shadow: 0 0 12px rgba(255,80,60,1); }
+body.calm.editing .calm-undo, body.calm.editing .calm-redo { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 30px; padding: 0 8px; font-size: 16px; }
+body.calm.editing #calm-export { display: inline-flex; align-items: center; height: 32px; padding: 0 20px; border: 1px solid #000; border-radius: 6px;
+  background: linear-gradient(#ffc75a, #f29d12); color: #1b1405; font: 800 13px/1 var(--font); letter-spacing: .04em; cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 0 12px rgba(255,170,40,.35), 0 2px 3px rgba(0,0,0,.6); }
+#calm-export:hover { background: linear-gradient(#ffd47a, #ffad2a); }
+body.calm.editing #help-q { border-radius: 6px; }
+
+/* the classic layout's way in */
+#btn-layout { font-size: 10px; }
+body:not(.editing) #btn-layout { display: none; }
+
+/* ---- the left panel: Add ---- */
+body.calm.editing #library { width: 272px; overflow-y: auto; overflow-x: hidden; }
+body.calm.editing #calm-add { display: flex; flex-direction: column; gap: 5px; padding: 12px 10px 10px; flex: none; }
+/* Add's own list (or More tools / Zoom & highlight) is the whole panel; a picked page shows under ‹ ADD */
+body.calm.editing #library[data-add="home"] > :not(#calm-add):not(.lib-grip):not(.lib-strip),
+body.calm.editing #library[data-add="list"] > :not(#calm-add):not(.lib-grip):not(.lib-strip) { display: none !important; }
+body.calm.editing #library[data-add="home"] #calm-add { flex: 1; }
+body.calm.editing #library[data-add="page"] > .panel-head { display: none; }
+body.calm.editing #library[data-add="page"] #calm-add, body.calm.editing #library[data-add="media"] #calm-add { padding-bottom: 4px; }
+.add-head { display: flex; align-items: center; gap: 10px; padding: 0 4px 6px; min-height: 28px; }
+.add-head .engr { font-size: 14px; letter-spacing: .2em; }
+.add-title { font: 700 15px/1.2 var(--font); color: var(--paint, #ece9e2); }
+.add-back { height: 26px; padding: 0 10px; font-size: 10px; letter-spacing: .12em; }
+/* each kind: a hardware key, its lamp lit in its own colour */
+.add-cat { display: flex; align-items: center; gap: 11px; width: 100%; padding: 5px 10px; min-height: 45px; flex: none; border-radius: 8px; border: 1px solid #000; cursor: pointer; text-align: left;
+  background: linear-gradient(#2b2c30, #1d1e21); color: #ece9e2; text-transform: none; letter-spacing: 0;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.09), inset 0 -1px 0 rgba(0,0,0,.6), 0 1px 2px rgba(0,0,0,.5); }
+.add-cat:hover { background: linear-gradient(#323338, #222327); }
+.add-cat:active { transform: translateY(1px); box-shadow: inset 0 2px 4px rgba(0,0,0,.6); }
+.add-ico { flex: none; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: var(--c);
+  background: radial-gradient(circle at 50% 40%, #26272b, #121315); box-shadow: inset 0 0 0 1px #000, inset 0 2px 3px rgba(0,0,0,.7), 0 0 8px color-mix(in srgb, var(--c) 25%, transparent); }
+.add-txt { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.add-txt b { font: 650 13.5px/1.2 var(--font); }
+.add-txt small { font: 400 11.5px/1.3 var(--font); color: #a29e95; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.add-new { font: 800 9.5px/1 var(--font); font-style: normal; color: #1b1405; background: #ffb02a; border-radius: 4px; padding: 3px 5px; box-shadow: 0 0 8px rgba(255,170,40,.4); }
+.add-gap { flex: 1; min-height: 8px; }
+.add-more { border: 0; background: none; box-shadow: none; padding: 8px 6px; text-align: left; color: #a29e95; font: 500 12.5px var(--font); cursor: pointer; text-transform: none; letter-spacing: 0; }
+.add-more:hover { color: #ffb02a; }
+.add-group { font: 700 10.5px/1 var(--font-engrave); letter-spacing: .14em; text-transform: uppercase; color: #8f8b83; padding: 10px 4px 2px; }
+.calm-tool { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 8px 10px; min-height: 40px; border-radius: 8px;
+  border: 1px solid #000; background: linear-gradient(#2a2b2f, #1d1e21); color: #e9e6df; text-align: left; cursor: pointer; text-transform: none; letter-spacing: 0;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 1px 2px rgba(0,0,0,.5); }
+.calm-tool b { font: 600 12.5px/1.2 var(--font); }
+.calm-tool small { font: 400 11px/1.3 var(--font); color: #a29e95; }
+.calm-tool:hover { background: linear-gradient(#323338, #222327); }
+.calm-tools-more { margin: 6px 4px 0; font-size: 11px; color: #8a867e; }
+/* the icons the Add list has beyond the quick tools' */
+.ri-anim { width: 0; height: 0; border-style: solid; border-width: 8px 0 8px 13px; border-color: transparent transparent transparent currentColor; margin-left: 3px; }
+.ri-music { width: 12px; height: 15px; border-right: 2.5px solid currentColor; border-top: 2.5px solid currentColor; border-radius: 0 3px 0 0; position: relative; margin-left: 4px; }
+.ri-music::after { content: ''; position: absolute; left: -5px; bottom: -3px; width: 8px; height: 7px; border-radius: 50%; background: currentColor; }
+.ri-media { width: 18px; height: 14px; border: 2px solid currentColor; border-radius: 3px; position: relative; }
+.ri-media::after { content: ''; position: absolute; left: 2px; bottom: 1px; width: 7px; height: 5px; border-left: 2px solid currentColor; border-top: 2px solid currentColor; transform: skewX(-20deg); }
+.ri-highlight { border: 2px dashed currentColor; border-radius: 4px; }
+
+/* ---- the quick tools: a row of keys over the picture ---- */
+body.calm.editing #calm-quick { display: flex; justify-content: center; gap: 6px; padding: 8px 0 4px; flex: none; }
+.calm-rail-btn { height: 34px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px 0 11px; border-radius: 7px; border: 1px solid #000; cursor: pointer;
+  background: linear-gradient(#2d2e32, #1c1d20); color: var(--c); box-shadow: inset 0 1px 0 rgba(255,255,255,.1), 0 1px 2px rgba(0,0,0,.55); }
+.calm-rail-btn span { font: 700 12px/1 var(--font); color: #ece9e2; letter-spacing: .02em; text-transform: none; }
+.calm-rail-btn:hover { background: linear-gradient(#35363b, #222327); }
+.calm-rail-btn:active { transform: translateY(1px); box-shadow: inset 0 2px 4px rgba(0,0,0,.6); }
+.calm-rail-btn .rail-ico { transform: scale(.85); }
+.calm-rail-btn .ri-arrow { transform: scale(.85) rotate(-45deg); }
+.rail-ico { display: block; width: 18px; height: 18px; box-sizing: border-box; }
+.ri-zoom { border: 2px solid currentColor; border-radius: 50%; }
+.ri-arrow { width: 13px; height: 13px; border-bottom: 2.5px solid currentColor; border-right: 2.5px solid currentColor; transform: rotate(-45deg); margin: 2px 4px 3px 0; }
+.ri-me { width: 16px; border: 2px solid currentColor; border-radius: 50% 50% 4px 4px; }
+.ri-text { width: 16px; height: 14px; border-top: 3px solid currentColor; position: relative; }
+.ri-text::after { content: ''; position: absolute; left: 50%; top: -1px; bottom: 0; width: 3px; margin-left: -1.5px; background: currentColor; }
+.ri-draw { height: 12px; border-bottom: 2.5px solid currentColor; border-radius: 0 0 60% 40%; }
+
+/* ---- the tool bar under the preview: just the everyday controls ---- */
+body.calm.editing #toolstrip { background: #18191d; }
+body.calm.editing #toolstrip .tgroup:not(:has(#btn-proxy)),
+body.calm.editing #toolstrip .pip-key,
+body.calm.editing #toolstrip .keep-part-btn,
+body.calm.editing #toolstrip .nest-btn,
+body.calm.editing #toolstrip .flip-btn,
+body.calm.editing #toolstrip .vo-parts-btn,
+body.calm.editing #toolstrip .callouts-key,
+body.calm.editing #toolstrip [data-cmd="zoom-max"] { display: none !important; }
+
+/* ---- the right column: just the details panel ---- */
+/* the key strip is gone in this layout: each of its tools is in a stage (and ⌘F) */
+body.calm.editing #keypanel { display: none !important; }
+
+/* ---- the checklist (nothing selected) ---- */
+.calm-finish { display: flex; flex-direction: column; gap: 7px; padding: 14px 12px 16px; border-bottom: 1px solid #26282d; }
+.calm-finish h3 { margin: 0; font: 700 15px/1.2 var(--font); color: #e9e6df; text-transform: none; letter-spacing: 0; }
+.calm-finish .note { margin: 0 0 4px; }
+.calm-check { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 9px 10px; min-height: 42px; border-radius: 8px; border: 1px solid #2a2c31;
+  background: #1b1c20; color: #e9e6df; text-align: left; cursor: pointer; box-shadow: none; text-transform: none; letter-spacing: 0; }
+.calm-check:hover { border-color: #4a4d54; }
+.cc-box { width: 18px; height: 18px; flex: none; border-radius: 5px; border: 1.5px solid #4a4d54; display: inline-flex; align-items: center; justify-content: center;
+  font: 700 11px/1 var(--font); color: #0f1a0c; margin-top: 1px; box-sizing: border-box; }
+.calm-check.done .cc-box { background: #62c554; border: 0; }
+.cc-text { display: flex; flex-direction: column; gap: 2px; }
+.cc-text b { font: 600 12.5px/1.2 var(--font); }
+.cc-text small { font: 400 11px/1.3 var(--font); color: #9c988f; }
+
+/* the light theme */
+html[data-theme="light"] .calm-tool, html[data-theme="light"] .calm-check { background: #fff; border-color: #d8d4cc; color: #24221e; }
+html[data-theme="light"] .add-cat, html[data-theme="light"] .calm-rail-btn { background: linear-gradient(#fdfcf9, #e9e6df); border-color: #b9b4aa; color: #24221e; }
+html[data-theme="light"] .calm-rail-btn span, html[data-theme="light"] .add-title { color: #24221e; }
+html[data-theme="light"] .add-ico { background: radial-gradient(circle at 50% 40%, #3a3b40, #1c1d20); }
+html[data-theme="light"] body.calm.editing #doc-name, html[data-theme="light"] .calm-finish h3 { color: #24221e; }
+
+/* the classic picture-edge buttons: the quick tools and Add have them in this layout */
+body.calm.editing #stage-wrap > .mk-toggle { display: none !important; }
+
+
+/* the top bar's own keys, flat */
+/* smaller by its own sizes, not a transform: Electron leaves transformed (and positioned) boxes out of the window's
+   drag area, so a scaled plate wouldn't move the window */
+body.calm.editing .brand-plate { height: 32px; padding: 0 14px 0 13px; gap: 8px; }
+body.calm.editing .brand-plate .bn { font-size: 16.5px; }
+body.calm.editing .brand-plate .bs { font-size: 9.5px; letter-spacing: 0.5em; }
+#btn-layout { white-space: nowrap; flex: none; }
+
+/* the character page, compact: the poses come first (how it works is in each pose's tooltip) */
+body.calm.editing #library .char-how { display: none; }
+body.calm.editing #library .char-head { flex-wrap: wrap; gap: 6px; }
+body.calm.editing #library .char-name { font: 600 12px/1.3 var(--font); letter-spacing: 0; text-transform: none; }
+body.calm.editing #library .char-add { font-size: 10px; padding: 5px 8px; }
+
+/* the left panel's tab rows (Media, Character, Titles, Transitions, Graphics…): the stages have these */
+body.calm.editing #library .lib-tabs { display: none; }
+
+/* the next steps: three, and the rest behind a link */
+.calm-finish h3 { font-family: var(--font); }
+.calm-more-steps { align-self: flex-start; border: 0; background: none; box-shadow: none; padding: 4px 2px; color: #ffb02a; font: 500 12.5px var(--font); cursor: pointer; text-transform: none; letter-spacing: 0; }
+
+/* the timeline: a track's buttons (solo, mute, hide, lock, fx) always show (1.21: hidden till the pointer came, they
+   weren't found); on a tall track the name has a line of its own and the buttons go under it */
+body.calm.editing .tl-head.rh-tall .th-top { flex-wrap: wrap; row-gap: 4px; }
+body.calm.editing .tl-head.rh-tall .th-top .tname { flex: 1 0 calc(100% - 30px); }
+/* move a track by its ☰; delete it from its right-click menu */
+body.calm.editing .tl-head .th-top .th-btn.upbtn, body.calm.editing .tl-head .th-top .th-btn.delbtn { display: none !important; }
+/* a picked page's own tab row: Add is the way between them in this layout */
+body.calm.editing #library .pl-tabs { display: none; }
+/* nothing selected: the next steps and the project, without a tab header */
+body.calm.editing #inspector.none-selected .insp-head, body.calm.editing #inspector.none-selected .insp-tabs { display: none; }
+/* Fix & finish: Sound and Repair, side by side under Add */
+.add-sub { padding-top: 8px; min-height: 20px; }
+.add-sub .engr { font-size: 11px; letter-spacing: .18em; }
+.add-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; flex: none; }
+.add-half { gap: 8px; padding: 5px 8px; }
+.add-half .add-ico { width: 26px; height: 26px; }
+.add-half .rail-ico { transform: scale(.85); }
+.ri-mix { width: 16px; height: 15px; background: linear-gradient(currentColor, currentColor) 0 100% / 3px 55% no-repeat, linear-gradient(currentColor, currentColor) 6px 100% / 3px 100% no-repeat, linear-gradient(currentColor, currentColor) 12px 100% / 3px 35% no-repeat; }
+.ri-fix { width: 16px; height: 16px; position: relative; }
+.ri-fix::before, .ri-fix::after { content: ''; position: absolute; left: 50%; top: 50%; background: currentColor; border-radius: 1.5px; transform: translate(-50%, -50%); }
+.ri-fix::before { width: 16px; height: 5px; } .ri-fix::after { width: 5px; height: 16px; }
+
+/* a track's size: the same two keys on every track, in the same place (right, middle), on the pointer; its lower edge drags */
+body.calm.editing .tl-head .th-size { left: auto; right: 4px; top: 4px; transform: none; flex-direction: row; gap: 2px; opacity: .55; transition: opacity .12s; }
+body.calm.editing .tl-head:hover .th-size { opacity: 1; }
+body.calm.editing .tl-head .th-size button { width: 20px; height: 20px; border-radius: 4px; border: 1px solid #000; font-size: 12px; color: #e9e1cf;
+  background: linear-gradient(#3a3a3e, #222326); box-shadow: inset 0 1px 0 rgba(255,255,255,.12); }
+body.calm.editing .tl-head .th-size button:hover { background: linear-gradient(#4a4a50, #2a2b2f); color: #fff; }
+body.calm.editing .tl-head .th-top { padding-right: 50px; box-sizing: border-box; width: 100%; overflow: hidden; }
+body.calm.editing .tl-head .th-top .tname { flex: 1 1 auto; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.calm.editing .tl-head .th-resize { bottom: -4px; height: 8px; }
+body.calm.editing .tl-head:hover .th-resize::after { content: ''; position: absolute; left: 50%; top: 2px; width: 34px; height: 4px; margin-left: -17px; border-radius: 2px; background: rgba(255,194,74,.55); }
+body.calm.editing .tl-head .th-resize:hover { background: rgba(255,194,74,.3); }
+body.calm.editing .tl-head.rh-tiny .th-size { top: 50%; transform: translateY(-50%); }
+
+/* (1.23) the Hype slider: three big keys */
+.hype-row { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 10px; margin: 2px 0 6px; border-radius: 8px; background: linear-gradient(#202126, #18191d); border: 1px solid #2c2e34; }
+.hype-head { display: flex; align-items: baseline; gap: 8px; }
+.hype-head .engr { font-weight: 800; letter-spacing: .12em; color: #ffb02a; }
+.hype-head small { color: #a9a49a; font-size: 11px; line-height: 1.3; }
+.hype-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.hype-key { height: 34px; border-radius: 6px; border: 1px solid #000; background: linear-gradient(#3a3b41, #26272c); color: #e9e1cf; font: 700 13px/1 var(--font); cursor: pointer; }
+.hype-key:hover { background: linear-gradient(#46474e, #2e2f35); }
+.hype-key.on[data-hype="calm"] { background: linear-gradient(#4fc2c6, #2f8f93); color: #081314; }
+.hype-key.on[data-hype="lively"] { background: linear-gradient(#ffc24a, #e08a12); color: #1a1205; }
+.hype-key.on[data-hype="hype"] { background: linear-gradient(#ff5a3c, #c0201a); color: #fff; box-shadow: 0 0 12px rgba(255,80,50,.45); }
+
+/* (1.23) fewer, bigger buttons. The tool bar keeps Select, Blade, Splice, ⚔ VS ROUND (with a versus video), Snap and
+   zoom; Delete is ⌫ and right-click, Insert is the Add list, the remix and filler keys are in ⌘F and Next steps */
+body.calm.editing #toolstrip [data-cmd="delete"],
+body.calm.editing #toolstrip #btn-insert,
+body.calm.editing:not(.has-music) #toolstrip .remix-toggle,
+body.calm.editing:not(.has-music) #toolstrip #remix-tape,
+body.calm.editing #toolstrip #filler-scan,
+body.calm.editing:not(.has-vs) #toolstrip .vs-round-key { display: none !important; }
+body:not(.has-vs) #toolstrip .vs-resync-key { display: none !important; }
+#toolstrip .vs-resync-key { color: #ffb02a; }
+body.calm.editing #toolstrip { gap: 8px; }
+body.calm.editing #toolstrip .tool-pair .tool, body.calm.editing #toolstrip .splice, body.calm.editing #toolstrip .vs-round-key, body.calm.editing #toolstrip .vs-resync-key,
+body.calm.editing #toolstrip label.toggle { font-size: 12.5px; padding: 8px 14px; }
+/* a track's head: mute, hide, lock and its volume, bigger; solo, effects, keys, pan and speed are on its right-click menu */
+body.calm.editing .tl-head .th-btn.solo, body.calm.editing .tl-head .th-btn.fxbtn,
+body.calm.editing .tl-head .th-keys, body.calm.editing .tl-head .th-k:has(.pan) { display: none !important; }
+body.calm.editing .tl-head .th-btn.on.solo, body.calm.editing .tl-head .th-btn.on.fxbtn { display: inline-flex !important; } /* (a solo or rack that's on still shows) */
+body.calm.editing .tl-head .th-top .th-btn { min-width: 24px; height: 22px; font-size: 12px; }
+
+/* (1.23) a comparison table's rows, as rows */
+.tbl-ed { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+.tbl-ed .tbl-head { font-weight: 700; }
+.tbl-row { display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 6px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.07); }
+.tbl-cells { display: grid; grid-template-columns: 1.4fr 1fr 1fr auto; gap: 4px; }
+.tbl-cells input { min-width: 0; }
+.tbl-best-row { display: flex; align-items: center; gap: 6px; }
+.tbl-best-row small { color: #a9a49a; }
+.tbl-line { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,.04); }
+.tbl-said { color: #ffc24a; font-weight: 600; }
+.tbl-said.dim { color: #8d887f; font-weight: 400; }
+.vs-panel.flash { box-shadow: 0 0 0 2px #ffb02a, 0 0 18px rgba(255,176,42,.5); transition: box-shadow .2s; }
+
+/* (1.23) story templates */
+.story-card { align-items: flex-start; text-align: left; }
+.story-ico { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; font-size: 22px; font-weight: 800; color: #1a1205; background: linear-gradient(#ffc24a, #d9860f); margin-bottom: 6px; }
+.story-card[data-story="tutorial"] .story-ico { background: linear-gradient(#7fe3e6, #2f8f93); }
+.story-card[data-story="review"] .story-ico { background: linear-gradient(#ff9a7f, #c0402a); color: #fff; }
+.story-card[data-story="reaction"] .story-ico { background: linear-gradient(#d6a8ff, #7a3cff); color: #fff; }
+.story-dialog textarea { min-height: 120px; }
+.story-grid { grid-template-columns: repeat(4, 1fr); }
+
+/* (1.23) ＋ STEP (a story's parts): only in a project of a story style */
+body:not(.has-parts) #toolstrip .part-key { display: none !important; }
+body.calm.editing #toolstrip .part-key { font-size: 12.5px; padding: 8px 14px; }
+#toolstrip .part-key { color: #3ff2a0; }
+
+/* (1.23) ＋ INSERT: each style's things to put in */
+#toolstrip .ins-key { color: #ffd23f; }
+body.calm.editing #toolstrip .ins-key { font-size: 12.5px; padding: 8px 14px; }
+
+/* (1.23) ⚔ ＋ ROUND on the playhead, on the ruler: a new one right where you are */
+#playhead .ph-add { position: absolute; top: 1px; left: 13px; z-index: 6; pointer-events: auto; white-space: nowrap; cursor: pointer;
+  font: 800 11px/1 "Avenir Next Condensed", "Helvetica Neue", sans-serif; letter-spacing: .08em; color: #1a0b2e; padding: 4px 8px; border: 0; border-radius: 4px;
+  background: linear-gradient(#ffd24a, #f0a21a); box-shadow: 0 1px 0 rgba(255,255,255,.4) inset, 0 2px 6px rgba(0,0,0,.5); }
+#playhead .ph-add:hover { background: linear-gradient(#ffe07a, #ffb52a); }
+#playhead .ph-add[hidden], #playhead.rolling .ph-add { display: none; }
+/* (1.23) ＋ INSERT, ＋ STEP and ⚔ VS ROUND in the middle of the tool bar */
+#toolstrip .story-keys { display: inline-flex; gap: 8px; align-items: center; margin-left: auto; margin-right: auto; }
+#toolstrip:has(.story-keys .tool:not([style*="none"])) .zoom-group { margin: 0 0 0 8px; }
+#toolstrip .story-keys:not(:has(.tool:not([hidden]):not([style*="none"]))) { display: none; }
+/* (1.23) with music in the video: the remix keys, named (the boombox: drag the ♪ end to re-fit; the tape: another remix) */
+body.calm.editing.has-music #toolstrip .remix-toggle::after { content: 'REMIX: OFF'; margin-left: 6px; opacity: .65; font: 700 12px var(--font-engrave, system-ui); letter-spacing: .12em; }
+body.calm.editing.has-music #toolstrip .remix-toggle { display: inline-flex; align-items: center; }
+body.calm.editing.has-music #toolstrip .remix-toggle:has(input:checked)::after { content: 'REMIX: ON'; opacity: 1; color: #ffc24a; }

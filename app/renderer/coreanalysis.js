@@ -3,12 +3,12 @@
 // core isn't in this build or can't read the file; the callers then use their JavaScript workers.
 const cache = new Map();
 
-export function coreAnalysis(app, file) {
+export function coreAnalysis(app, file, ver = '') {
   if (!app.api?.coreAnalyze) return Promise.resolve(null);
-  const key = app.token + '/' + file;
+  const key = app.token + '/' + file + (ver ? '#' + ver : ''); // (1.23) ver: the file's length, so a new take under an old name is read again
   if (!cache.has(key)) {
     cache.set(key, app.api.coreAnalyze(app.token, file).then(r => (r && r.peaks instanceof Float32Array && r.steps instanceof Float32Array ? r : null)).catch(() => null));
   }
   return cache.get(key);
 }
-export function forgetCoreAnalysis(app, file) { cache.delete(app.token + '/' + file); }
+export function forgetCoreAnalysis(app, file) { for (const k of [...cache.keys()]) if (k === app.token + '/' + file || k.startsWith(app.token + '/' + file + '#')) cache.delete(k); }

@@ -74,6 +74,43 @@ pub fn poly_dist(pts: &[(f64, f64)], x: f64, y: f64) -> f64 {
     if inside { -d } else { d }
 }
 
+/// (1.16) How much of each pixel x0..x1 of row y an outline covers, as `(0.5 − poly_dist).clamp(0, 1)` gives it,
+/// worked out a run of 16 pixels at a time where it can be: the distance changes by no more than the step, so a run
+/// whose middle is more than its half-width deep inside is all 1, and as far outside all 0 (the same numbers as
+/// working every pixel, for a fraction of the polygon walks).
+pub fn poly_cov_row(pts: &[(f64, f64)], y: f64, x0: usize, x1: usize, out: &mut [f64]) {
+    // (1.21) first in long runs of 256: a run wholly inside (or outside) by its middle's distance is filled at once
+    // (the distance moves at most a pixel a pixel, so the same answer the 16s below give); a run near the edge goes
+    // to the 16s. A 4K-wide call-out had ~440,000 of those distance checks a frame; now a few thousand.
+    let mut x = x0;
+    while x < x1 {
+        let e = (x + 256).min(x1);
+        if e - x > 16 {
+            let mid = (x + e - 1) as f64 / 2.0 + 0.5;
+            let reach = (e - 1 - x) as f64 / 2.0 + 1e-6;
+            let dc = poly_dist(pts, mid, y);
+            if dc + reach <= -0.5 { out[x - x0..e - x0].fill(1.0); x = e; continue; }
+            if dc - reach >= 0.5 { out[x - x0..e - x0].fill(0.0); x = e; continue; }
+        }
+        cov_16s(pts, y, x, e, x0, out);
+        x = e;
+    }
+}
+
+/// poly_cov_row in runs of 16 (from x to e; out starts at x0).
+fn cov_16s(pts: &[(f64, f64)], y: f64, mut x: usize, x1: usize, x0: usize, out: &mut [f64]) {
+    while x < x1 {
+        let e = (x + 16).min(x1);
+        let mid = (x + e - 1) as f64 / 2.0 + 0.5;
+        let reach = (e - 1 - x) as f64 / 2.0 + 1e-6;
+        let dc = poly_dist(pts, mid, y);
+        if dc + reach <= -0.5 { out[x - x0..e - x0].fill(1.0); }
+        else if dc - reach >= 0.5 { out[x - x0..e - x0].fill(0.0); }
+        else { for i in x..e { out[i - x0] = (0.5 - poly_dist(pts, i as f64 + 0.5, y)).clamp(0.0, 1.0); } }
+        x = e;
+    }
+}
+
 /// The canvas pixels (x0, x1, y0, y1) a part of the clip's space covers, with `pad` canvas pixels round it.
 fn bounds(m: &[f64; 6], r: [f64; 4], pad: f64, w: usize, h: usize) -> (usize, usize, usize, usize) {
     let [a, b, c, d, e, f] = *m;
@@ -404,6 +441,29 @@ fn soft_shadow(acc: &mut [[f64; 3]], w: usize, h: usize, ink: &Ink, im: &[f64; 6
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rows_cover_in_long_runs_is_the_pixel_by_pixel_one() {
+        // (1.21) the 256-runs fill only what each pixel's own sum would make 0 or 1, to the bit
+        let mut seed = 7u64;
+        let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as f64 / (1u64 << 31) as f64 };
+        for k in 0..40 {
+            // a rounded box or a wobbly ring of points, big and small, partly off the row's ends
+            let (cx, cy, rx, ry) = (rnd() * 1200.0 - 100.0, 300.0, 20.0 + rnd() * 900.0, 10.0 + rnd() * 280.0);
+            let n = 8 + (rnd() * 60.0) as usize;
+            let pts: Vec<(f64, f64)> = (0..n).map(|i| { let a = i as f64 / n as f64 * std::f64::consts::TAU; let r = if k % 2 == 0 { 1.0 } else { 0.8 + rnd() * 0.2 };
+                (cx + rx * r * a.cos().signum() * a.cos().abs().powf(0.3), cy + ry * r * a.sin().signum() * a.sin().abs().powf(0.3)) }).collect();
+            for y in [cy - ry - 3.0, cy - ry + 0.3, cy - ry * 0.5, cy + 0.5, cy + ry - 0.7, cy + ry + 2.0] {
+                let (x0, x1) = (3usize, 1203usize);
+                let mut a = vec![9.0; x1 - x0];
+                poly_cov_row(&pts, y, x0, x1, &mut a);
+                for (i, v) in a.iter().enumerate() {
+                    let want = (0.5 - poly_dist(&pts, (x0 + i) as f64 + 0.5, y)).clamp(0.0, 1.0);
+                    assert_eq!(v.to_bits(), want.to_bits(), "shape {k} row {y} x {}", x0 + i);
+                }
+            }
+        }
+    }
+
     use super::*;
     const ID: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     fn canvas(w: usize, h: usize) -> Vec<[f64; 3]> { vec![[100.0; 3]; w * h] }

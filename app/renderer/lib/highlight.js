@@ -48,7 +48,28 @@ export function sentenceScore(s, motion) {
  * count > 1 returns several that don't overlap (several Shorts from one video).
  * words: [{ t, end, text }] in timeline seconds; motion: [{ t, motion }] (optional); duration: of the edit.
  */
+/**
+ * (1.20) Where to cut before a clip's first word and after its last: inside the pause, the way an editor puts the
+ * blade (not a fixed pad, which clips a breath or the start of the next word when people talk fast). `before`: the
+ * word ending before the first one (or none); `after`: the word starting after the last one (or none).
+ */
+export function cutEdges(first, last, before, after, duration, { lead = 0.12, tail = 0.28, margin = 0.04, openLead = 0.25, openTail = 0.35 } = {}) {
+  let t0, t1;
+  if (!before) t0 = first.t - openLead;
+  else {
+    const gap = first.t - before.end;
+    t0 = gap >= lead + margin ? first.t - lead : before.end + Math.max(0, gap) / 2; // a short pause: its middle
+  }
+  if (!after) t1 = last.end + openTail;
+  else {
+    const gap = after.t - last.end;
+    t1 = gap >= tail + margin ? last.end + tail : last.end + Math.max(0, gap) / 2;
+  }
+  return { t0: Math.max(0, t0), t1: Math.min(duration, t1) };
+}
+
 export function pickHighlights({ words = [], motion = null, duration, length, count = 1, pad = 0.12 }) {
+  void pad; // (1.20) the edges are cut inside the pauses now (cutEdges)
   const { min, ideal, max } = length;
   if (!(duration > 0)) return [];
   if (duration <= max) return [{ t0: 0, t1: duration, score: 1, text: '' }];
@@ -70,7 +91,9 @@ export function pickHighlights({ words = [], motion = null, duration, length, co
         v -= Math.abs(len - ideal) / ideal * 0.4;              // near the length asked for
         v -= (1 - talk / len) * 0.5;                           // not much dead air
         if (/[.?!]["”’)]*$/.test(ss[j].words.at(-1).text)) v += 0.1; // ends on a finished sentence
-        cands.push({ t0: Math.max(0, ss[i].t - pad), t1: Math.min(duration, ss[j].end + pad), score: v, text: ss[i].text });
+        const fw = ss[i].words[0], lw = ss[j].words[ss[j].words.length - 1];
+        const { t0, t1 } = cutEdges(fw, lw, ss[i - 1]?.words.at(-1), ss[j + 1]?.words[0], duration);
+        cands.push({ t0, t1, score: v, text: ss[i].text });
       }
     }
     cands.sort((a, b) => b.score - a.score);

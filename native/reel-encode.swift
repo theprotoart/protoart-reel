@@ -64,16 +64,20 @@ if let r = aReader, !r.startReading() { writer.cancelWriting(); die(r.error?.loc
 
 // ---------------------------------------------------------------- feeding both as the writer asks (it interleaves them)
 let frameBytes = w * h * 4
-let input = FileHandle.standardInput
-/// Exactly n bytes from stdin, or nil at its end (a part-frame at the end counts as the end).
-func readExact(_ n: Int) -> Data? {
-    var d = Data(capacity: n)
-    while d.count < n {
-        let c = input.readData(ofLength: n - d.count)
-        if c.isEmpty { return nil }
-        d.append(c)
+// (1.16) one frame buffer, filled again for each frame with plain reads: FileHandle's reads made a new 28 MB block for
+// every 4K frame, and with the feeding loop never leaving its block nothing was let go — a long export grew to tens of
+// gigabytes until macOS stopped this helper, mid-export and without a word
+var frameBuf = [UInt8](repeating: 0, count: frameBytes)
+/// The next frame into frameBuf; false at the input's end (a part-frame at the end counts as the end).
+func readFrame() -> Bool {
+    var got = 0
+    while got < frameBytes {
+        let r = frameBuf.withUnsafeMutableBytes { read(0, $0.baseAddress! + got, frameBytes - got) }
+        if r > 0 { got += r; continue }
+        if r < 0 && (errno == EINTR || errno == EAGAIN) { if errno == EAGAIN { usleep(1000) }; continue }
+        return false
     }
-    return d
+    return true
 }
 let group = DispatchGroup()
 let lock = NSLock()
@@ -85,22 +89,26 @@ var videoDone = false
 group.enter()
 vIn.requestMediaDataWhenReady(on: DispatchQueue(label: "reel.video")) {
     while vIn.isReadyForMoreMediaData && !videoDone {
-        guard let d = readExact(frameBytes) else { videoDone = true; vIn.markAsFinished(); group.leave(); return }
-        guard let pool = adaptor.pixelBufferPool else { fail("the encoder has no frames to fill"); videoDone = true; vIn.markAsFinished(); group.leave(); return }
-        var pb: CVPixelBuffer? = nil
-        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
-        guard let buf = pb else { fail("the encoder ran out of frames"); videoDone = true; vIn.markAsFinished(); group.leave(); return }
-        CVPixelBufferLockBaseAddress(buf, [])
-        let base = CVPixelBufferGetBaseAddress(buf)!, bpr = CVPixelBufferGetBytesPerRow(buf)
-        d.withUnsafeBytes { src in
-            for y in 0..<h { memcpy(base + y * bpr, src.baseAddress! + y * w * 4, w * 4) }
+        let more: Bool = autoreleasepool {
+            guard readFrame() else { videoDone = true; vIn.markAsFinished(); group.leave(); return false }
+            guard let pool = adaptor.pixelBufferPool else { fail("the encoder has no frames to fill"); videoDone = true; vIn.markAsFinished(); group.leave(); return false }
+            var pb: CVPixelBuffer? = nil
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
+            guard let buf = pb else { fail("the encoder ran out of frames"); videoDone = true; vIn.markAsFinished(); group.leave(); return false }
+            CVPixelBufferLockBaseAddress(buf, [])
+            let base = CVPixelBufferGetBaseAddress(buf)!, bpr = CVPixelBufferGetBytesPerRow(buf)
+            frameBuf.withUnsafeBytes { src in
+                for y in 0..<h { memcpy(base + y * bpr, src.baseAddress! + y * w * 4, w * 4) }
+            }
+            CVPixelBufferUnlockBaseAddress(buf, [])
+            let t = CMTime(value: CMTimeValue((Double(frame) * 90000 / fps).rounded()), timescale: 90000)
+            if !adaptor.append(buf, withPresentationTime: t) {
+                fail(writer.error?.localizedDescription ?? "the encoder stopped"); videoDone = true; vIn.markAsFinished(); group.leave(); return false
+            }
+            frame += 1
+            return true
         }
-        CVPixelBufferUnlockBaseAddress(buf, [])
-        let t = CMTime(value: CMTimeValue((Double(frame) * 90000 / fps).rounded()), timescale: 90000)
-        if !adaptor.append(buf, withPresentationTime: t) {
-            fail(writer.error?.localizedDescription ?? "the encoder stopped"); videoDone = true; vIn.markAsFinished(); group.leave(); return
-        }
-        frame += 1
+        if !more { return }
     }
 }
 if let ai = aIn, let o = aOut {
@@ -108,8 +116,12 @@ if let ai = aIn, let o = aOut {
     group.enter()
     ai.requestMediaDataWhenReady(on: DispatchQueue(label: "reel.sound")) {
         while ai.isReadyForMoreMediaData && !soundDone {
-            guard let sb = o.copyNextSampleBuffer() else { soundDone = true; ai.markAsFinished(); group.leave(); return }
-            if !ai.append(sb) { fail(writer.error?.localizedDescription ?? "the sound encoder stopped"); soundDone = true; ai.markAsFinished(); group.leave(); return }
+            let more: Bool = autoreleasepool {
+                guard let sb = o.copyNextSampleBuffer() else { soundDone = true; ai.markAsFinished(); group.leave(); return false }
+                if !ai.append(sb) { fail(writer.error?.localizedDescription ?? "the sound encoder stopped"); soundDone = true; ai.markAsFinished(); group.leave(); return false }
+                return true
+            }
+            if !more { return }
         }
     }
 }

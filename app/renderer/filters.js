@@ -1,14 +1,15 @@
 // Inspector: the picture filter stack (colour, looks, LUTs, sharpen, blur, vignette, black & white,
 // green screen) and background removal for a video or image clip.
 import { el, toast, modal, slider } from './ui.js';
-import { uid } from './model.js';
+import { uid, mediaById, propsAt, animated, clamp } from './model.js';
+import { mediaRect } from './compositor.js';
 import { LOOKS } from './lib/glfx.js';
 import { gate } from './capability.js';
 import { openMatchColour, matchControls, colourWheel } from './colormatch.js';
 
 const KINDS = [
   ['color', 'Colour'], ['grade', 'Colour wheels (lift · gamma · gain)'], ['match', 'Match colour to another clip…'], ['look', 'Look'], ['lut', 'LUT (.cube)…'], ['sharpen', 'Sharpen'], ['blur', 'Blur'],
-  ['vignette', 'Vignette'], ['bw', 'Black & white'], ['chroma', 'Green screen'],
+  ['vignette', 'Vignette'], ['bw', 'Black & white'],
   ['grain', 'Film grain (cinematic)'], ['letterbox', 'Letterbox bars (cinematic)'], ['halation', 'Halation glow (cinematic)'], ['aberration', 'Chromatic aberration (cinematic)'],
 ];
 const LOOK_NAMES = { warm: 'Warm', cool: 'Cool', tealOrange: 'Teal & orange', faded: 'Faded', punchy: 'Punchy', moody: 'Moody', vintage: 'Vintage', crisp: 'Crisp' };
@@ -21,6 +22,7 @@ export function filtersSection(app, insp, c) {
   const sl = (f, key, label, opts) => insp.sl(label, () => f[key] ?? opts.def ?? 0, v => { f[key] = v; }, opts);
 
   c.filters.forEach((f, i) => {
+    if (f.type === 'chroma') return; // (1.19) shown in REMOVE BACKGROUND on the Video tab
     const name = f.type === 'match' ? 'Match colour' : f.type === 'look' ? `Look: ${LOOK_NAMES[f.look] || f.look}` : f.type === 'lut' ? `LUT: ${f.name || 'file'}` : (KINDS.find(k => k[0] === f.type) || [, f.type])[1];
     const box = el('div', { class: 'fx-item' + (f.off ? ' off' : '') });
     box.append(el('div', { class: 'row', style: { margin: 0 } },
@@ -118,24 +120,175 @@ export function filtersSection(app, insp, c) {
   return sec;
 }
 
-/** Background removal (people): a mask made on this Mac with Apple's Vision, used as transparency. */
-export function matteSection(app, insp, c, m) {
-  const sec = el('div', { class: 'insp-section' }, el('span', { class: 'engr', text: 'Background removal' }));
-  if (!c.matte || !c.matte.file) {
-    const q = el('select', {}, el('option', { value: 'fast', text: 'Fast' }), el('option', { value: 'balanced', text: 'Balanced', selected: true }), gate(el('option', { value: 'accurate', text: 'Accurate (slow)' }), 'matteAccurate'));
-    sec.append(el('p', { class: 'note', text: 'Cuts a person out of their background (great for a camera clip over a screen recording). Done once on this Mac; nothing is uploaded.' }),
-      el('div', { class: 'row' }, el('label', { text: 'Quality' }), q),
-      el('div', { class: 'btn-row' }, el('button', { class: 'tool on-amber', text: 'Remove background', onclick: () => runMatte(app, c, m, q.value) })));
-  } else {
-    const on = el('input', { type: 'checkbox', checked: !c.matte.off });
-    on.addEventListener('change', () => insp.edit(() => { c.matte.off = !on.checked; }));
-    sec.append(el('div', { class: 'row' }, el('label', { text: 'Removed' }), on),
-      insp.sl('Edge', () => c.matte.feather ?? 0.08, v => { c.matte.feather = v; }, { min: 0.01, max: 0.4, step: 0.005, fmt: v => v.toFixed(3) }),
-      el('div', { class: 'btn-row' }, el('button', { class: 'tool', text: 'Redo (accurate)', onclick: () => runMatte(app, c, m, 'accurate') }),
-        el('button', { class: 'tool', text: 'Remove', onclick: () => insp.edit(() => { delete c.matte; }) })));
+// ------------------------------------------------------------------ remove background (1.19)
+// ScreenFlow's way: one switch on the Video tab of the clip, REMOVE BACKGROUND, and under it how (choosing one turns it on): Automatic (the
+// picture's subject, or the person in a video, found on this Mac) or Colour (a green screen or any plain colour, with
+// its colour, tolerance and softness right there). Off puts the background back; on again doesn't redo the work.
+const busy = new Set();
+const keyOf = c => (c.filters || []).find(f => f.type === 'chroma');
+const methodOf = c => c.bgMethod || (keyOf(c) ? 'colour' : 'auto');
+/** Whether the clip's background is removed now (either way). */
+export function bgRemoved(c, m) {
+  if (methodOf(c) === 'colour') { const k = keyOf(c); return !!(k && !k.off); }
+  return m.kind === 'image' ? !!c.cutoutFrom : !!(c.matte && c.matte.file && !c.matte.off);
+}
+/** Turn it on or off, the chosen way (the other way is switched off). */
+export async function setBgRemoved(app, c, m, on, method = methodOf(c)) {
+  if (busy.has(c.id)) return;
+  const colour = method === 'colour';
+  app.commit(() => {
+    c.bgMethod = method;
+    // the other way off
+    const k = keyOf(c);
+    if (k && (!colour || !on)) k.off = true;
+    if (colour || !on) {
+      if (c.cutoutFrom) { c.cutoutAlt = c.media; c.media = c.cutoutFrom; delete c.cutoutFrom; }
+      if (c.matte) c.matte.off = true;
+    }
+    if (!on) return;
+    if (colour) {
+      if (k) k.off = false;
+      else { c.filters ||= []; c.filters.push({ id: uid('f'), type: 'chroma', color: '#00d000', tolerance: 0.12, softness: 0.08, spill: 0.6 }); }
+    } else if (m.kind === 'image' && c.cutoutAlt && app.doc.media.some(x => x.id === c.cutoutAlt)) {
+      c.cutoutFrom = c.media; c.media = c.cutoutAlt; delete c.cutoutAlt; // made before: back on at once
+    } else if (m.kind === 'video' && c.matte && c.matte.file) c.matte.off = false;
+  });
+  if (!on || colour) {
+    if (on) toast('Click PICK, then click the background in the preview. Raise Tolerance until it’s all gone.', 6000);
+    return;
   }
+  if (m.kind === 'image' && !c.cutoutFrom) await cutOutSubject(app, c, m);
+  else if (m.kind === 'video' && !(c.matte && c.matte.file)) await runMatte(app, c, m, 'balanced');
+}
+
+/** A picture's subject cut out: a new see-through PNG beside the original, the clip switched to it. (1.20) `refine`:
+ *  { box, grow, keep, remove } (an object boxed, the edge pinched or spread, lasso shapes), worked from the original
+ *  again; the cut-out picture is replaced (⌘Z goes back to the last one). */
+export async function cutOutSubject(app, c, m, refine) {
+  if (busy.has(c.id)) return;
+  const orig = (c.cutoutFrom && mediaById(app.doc, c.cutoutFrom)) || m;
+  const opts = refine || c.cutout || {};
+  busy.add(c.id); app.inspector?.render?.();
+  try {
+    const r = await app.api.cutoutMake(app.token, orig.file, opts);
+    if (!r || !r.file || r.kind !== 'image') throw new Error('The cut-out didn’t come back as a picture.');
+    const again = !!c.cutoutFrom;
+    app.commit(doc => {
+      const clip = doc.clips.find(x => x.id === c.id);
+      if (!clip) return;
+      const had = clip.cutoutFrom && doc.media.find(x => x.id === clip.media);
+      if (had) Object.assign(had, { file: r.file, name: r.name, width: r.width, height: r.height });
+      else {
+        const cm = { id: uid('m'), ...r, role: 'cutout', cutoutOf: orig.id };
+        doc.media.push(cm);
+        clip.cutoutFrom = clip.media; clip.media = cm.id;
+      }
+      clip.bgMethod = 'auto';
+      if (opts.box || opts.grow || opts.keep?.length || opts.remove?.length) clip.cutout = opts; else delete clip.cutout;
+    });
+    if (!again) toast('Background removed. Put a new background on the track below.', 5000);
+  } catch (e) { toast(e.message, 8000); }
+  finally { busy.delete(c.id); app.inspector?.render?.(); }
+}
+
+/** (1.20) A point on the preview (fractions of the canvas) → the same point on clip c's own picture (fractions from
+ *  its top left), where the clip is now. */
+function onPicture(app, c, m, fx, fy) {
+  const doc = app.doc, W = doc.canvas.width, H = doc.canvas.height;
+  const t = clamp((app.player?.time ?? c.start) - c.start, 0, c.duration);
+  const p = propsAt({ ...animated(c, t), transIn: null, transOut: null }, t);
+  const r = mediaRect(doc, m, p, W, H, m.width || 1920, m.height || 1080);
+  let u = (fx * W - r.cx) / r.w + 0.5, v = (fy * H - r.cy) / r.h + 0.5;
+  if (c.flipX) u = 1 - u;
+  const cr = p.crop || [0, 0, 0, 0];
+  return [cr[0] + u * (1 - cr[0] - cr[2]), cr[1] + v * (1 - cr[1] - cr[3])].map(x => Math.round(x * 10000) / 10000);
+}
+
+/** (1.20) Refining a picture's cut-out, Photoshop's way: an object boxed, lasso shapes kept or taken out. */
+function refineTool(app, c, m, kind) {
+  const base = c.cutout || {};
+  const go = refine => cutOutSubject(app, c, m, { ...base, ...refine });
+  const ov = app.overlay;
+  if (!ov) return;
+  if (kind === 'object') {
+    ov.pickArea({ title: '▭ PICK THE OBJECT', hint: 'Drag a box round the object to keep', done: r => {
+      const [u0, v0] = onPicture(app, c, m, r.cx - r.w / 2, r.cy - r.h / 2), [u1, v1] = onPicture(app, c, m, r.cx + r.w / 2, r.cy + r.h / 2);
+      go({ box: [Math.min(u0, u1), Math.min(v0, v1), Math.max(u0, u1), Math.max(v0, v1)] });
+    } });
+  } else {
+    const keep = kind === 'keep';
+    ov.pickLasso({ title: keep ? '✎ LASSO: KEEP' : '✎ LASSO: TAKE OUT', hint: keep ? 'Draw round a part to keep' : 'Draw round a part to take out', done: pts => {
+      const poly = pts.map(([x, y]) => onPicture(app, c, m, x, y));
+      go(keep ? { keep: [...(base.keep || []), poly].slice(-32) } : { remove: [...(base.remove || []), poly].slice(-32) });
+    } });
+  }
+}
+
+/** The REMOVE BACKGROUND section: the switch, how, and the colour key's controls when that's the way. */
+export function matteSection(app, insp, c, m) {
+  // a cut-out clip shows the original's kind (a picture either way)
+  const sec = el('div', { class: 'insp-section bg-remove' }, el('span', { class: 'engr', text: 'Remove background' }));
+  const on = bgRemoved(c, m), method = methodOf(c), working = busy.has(c.id);
+  const sw = el('button', { class: 'bg-switch' + (on ? ' on' : ''), type: 'button', role: 'switch', 'aria-checked': String(on), disabled: working,
+    title: on ? 'Put the background back' : 'Make the background see-through', onclick: () => setBgRemoved(app, c, m, !on) },
+    el('i'), el('span', { text: working ? 'WORKING…' : on ? 'ON' : 'OFF' }));
+  sec.append(el('div', { class: 'row bg-row' }, el('label', { text: working ? 'Removing the background…' : on ? 'Background removed' : 'Background showing' }), sw));
+  const choice = (val, title, text) => el('label', { class: 'bg-way' + (method === val ? ' lit' : '') },
+    el('input', { type: 'radio', name: 'bg-way-' + c.id, checked: method === val, disabled: working, onchange: () => setBgRemoved(app, c, m, true, val) }),
+    el('span', {}, el('b', { text: title }), el('small', { text })));
+  sec.append(el('div', { class: 'bg-ways' },
+    choice('auto', 'Automatic', m.kind === 'image' ? 'Finds the subject (a person, a product, a pet…) and removes the rest.' : 'Finds the person in every frame and removes the rest. No green screen needed.'),
+    choice('colour', 'Colour key', 'For a green or blue screen, or a plain background: removes one colour.')));
+  const k = keyOf(c);
+  if (method === 'colour' && k && !k.off) {
+    const sl = (key, label, opts) => insp.sl(label, () => k[key] ?? opts.def ?? 0, v => { k[key] = v; }, opts);
+    const col = el('input', { type: 'color', value: k.color || '#00d000' });
+    col.addEventListener('change', () => insp.edit(() => { k.color = col.value; }));
+    const pick = typeof window.EyeDropper === 'function'
+      ? el('button', { class: 'tool on-amber', text: '⌖ PICK', title: 'Then click the background in the preview', onclick: async () => { try { const r = await new window.EyeDropper().open(); insp.edit(() => { k.color = r.sRGBHex; }); } catch { /* cancelled */ } } })
+      : null;
+    // (1.20) like Photoshop's Color Range: + more colours to take out, − colours to keep; each one × to drop
+    const dropper = async () => { try { return (await new window.EyeDropper().open()).sRGBHex; } catch { return null; } };
+    const add = (list, label, tip) => (typeof window.EyeDropper === 'function'
+      ? el('button', { class: 'tool key-pm', text: label, title: tip, onclick: async () => { const h = await dropper(); if (h) insp.edit(() => { k[list] = [...(k[list] || []), h].slice(0, 16); }); } })
+      : null);
+    const chips = (list, cls) => (k[list] || []).map((h, i) => el('button', { class: 'key-chip ' + cls, style: `--chip:${h}`, title: `${h}: click to drop it`,
+      onclick: () => insp.edit(() => { k[list] = k[list].filter((_, j) => j !== i); }) }));
+    sec.append(el('div', { class: 'row' }, el('label', { text: 'Colour' }), col, pick),
+      el('div', { class: 'row key-row' }, el('label', { text: 'Take out' }), el('span', { class: 'key-chips' }, el('i', { class: 'key-chip main', style: `--chip:${k.color || '#00d000'}`, title: 'The first colour (PICK above)' }), ...chips('more', 'out')),
+        add('more', '⌖+', 'Add a colour to take out: then click it in the preview (like Photoshop’s Add to Sample)')),
+      el('div', { class: 'row key-row' }, el('label', { text: 'Keep' }), el('span', { class: 'key-chips' }, ...chips('keep', 'in')),
+        add('keep', '⌖−', 'Pick a colour that must stay (a part of the subject that was going): then click it in the preview (like Subtract from Sample)')),
+      insp.sl('Match brightness', () => k.luma ?? 0, v => { k.luma = v; }, { def: 0, min: 0, max: 1, step: 0.01, fmt: pct }),
+      sl('tolerance', 'Tolerance', { def: 0.12, min: 0.01, max: 0.5, step: 0.005, fmt: v => v.toFixed(3) }),
+      sl('softness', 'Edge softness', { def: 0.08, min: 0, max: 0.4, step: 0.005, fmt: v => v.toFixed(3) }),
+      sl('spill', 'Spill removal', { def: 0.6, min: 0, max: 1, step: 0.01, fmt: pct }));
+  } else if (method === 'auto' && on && m.kind === 'image' && c.cutoutFrom) {
+    // (1.20) refining the cut-out: the edge pinched in or spread out, an object boxed, lasso shapes kept or taken out
+    const o = c.cutout || {};
+    const grow = el('input', { type: 'range', min: -30, max: 30, step: 1, value: o.grow || 0, disabled: working, class: 'grow-range', 'data-def': 0, title: 'Drag left to pull the edge in, right to push it out. Double-click: back to 0' });
+    const gv = el('span', { class: 'val', text: fmtGrow(o.grow || 0) });
+    grow.addEventListener('input', () => { gv.textContent = fmtGrow(Number(grow.value)); });
+    grow.addEventListener('change', () => cutOutSubject(app, c, m, { ...o, grow: Number(grow.value) || 0 }));
+    const n = (o.keep?.length || 0) + (o.remove?.length || 0) + (o.box ? 1 : 0);
+    sec.append(el('div', { class: 'slider grow-row' }, el('div', { class: 'row' }, el('label', { text: 'Pinch ◂ Edge ▸ Expand' }), gv), grow),
+      el('div', { class: 'btn-row refine-row' },
+        el('button', { class: 'tool', text: '▭ Pick the object', disabled: working, title: 'Drag a box round the one object to keep (the rest goes)', onclick: () => refineTool(app, c, m, 'object') }),
+        el('button', { class: 'tool', text: '✎ Lasso: keep', disabled: working, title: 'Draw round a part that should stay', onclick: () => refineTool(app, c, m, 'keep') }),
+        el('button', { class: 'tool', text: '✎ Lasso: take out', disabled: working, title: 'Draw round a part that should go', onclick: () => refineTool(app, c, m, 'remove') })),
+      n || o.grow ? el('div', { class: 'btn-row' }, el('button', { class: 'tool', text: `↺ Start over${n ? ` (${n} change${n === 1 ? '' : 's'})` : ''}`, disabled: working, onclick: () => cutOutSubject(app, c, m, {}) })) : null);
+    if (working) sec.append(el('p', { class: 'note', text: 'Working on the cut-out…' }));
+  } else if (method === 'auto' && on && m.kind === 'video' && c.matte) {
+    sec.append(insp.sl('Edge', () => c.matte.feather ?? 0.08, v => { c.matte.feather = v; }, { def: 0.08, min: 0.01, max: 0.4, step: 0.005, fmt: v => v.toFixed(3) }),
+      el('div', { class: 'btn-row' }, gate(el('button', { class: 'tool', text: 'Redo (more accurate, slower)', onclick: () => runMatte(app, c, m, 'accurate') }), 'matteAccurate')));
+  } else if (working) {
+    sec.append(el('p', { class: 'note', text: 'Finding the subject… done on this Mac, nothing is uploaded.' }));
+  }
+  if (on) sec.append(el('p', { class: 'note', text: 'Put the new background on the track below this clip.' }));
   return sec;
 }
+
+const fmtGrow = v => (v === 0 ? '0' : v > 0 ? `+${v} px` : `${v} px`);
 
 async function runMatte(app, c, m, quality) {
   const bar = el('div', { class: 'progress' }, el('i'));
@@ -145,7 +298,7 @@ async function runMatte(app, c, m, quality) {
   void off;
   try {
     const r = await app.api.matteMake(app.token, m.file, quality);
-    app.commit(() => { c.matte = { file: r.file, feather: 0.08 }; });
+    app.commit(() => { c.matte = { file: r.file, feather: 0.08 }; c.bgMethod = 'auto'; });
     dlg.close();
     toast('Background removed. Put a screen recording or a picture on the track below.');
   } catch (e) { dlg.close(); toast(e.message, 7000); }

@@ -172,7 +172,9 @@ export function exportMixJob(doc, from, to, { codec, bitrate, rate = 48000, loud
   const limiters = busChain ? [] : bus.map(f => { const p = { ...FX_TYPES.limiter.defaults, ...(f.params || {}) }; return { ceil: 10 ** (p.ceiling / 20), rel: Math.exp(-1 / Math.max(1, (p.release / 1000) * rate)) }; });
   // sped-up or slowed clips that keep their pitch, and clips with a time map (as export-worker.js: only up to
   // stretchMax seconds long; longer ones play like tape at their plain speed there, so here too)
-  const keepsPitch = c => ((c.speed || 1) !== 1 && c.audio?.keepPitch !== false || !!c.retime) && c.duration <= stretchMax;
+  // (1.12) and clips with their pitch moved (semitones): the same way, then shifted (reel-core 1.18's pitch section)
+  const pitchOf = c => { const v = Number(c.audio?.pitch) || 0; return Math.abs(v) > 0.01 ? Math.max(-24, Math.min(24, v)) : 0; };
+  const keepsPitch = c => ((c.speed || 1) !== 1 && c.audio?.keepPitch !== false || !!c.retime || !!pitchOf(c)) && c.duration <= stretchMax;
   // click sounds: the presses recorded with the screen (cursors: media id → its cursor file, loaded by the caller)
   const clickers = used.filter(c => c.cursor?.clickSound > 0 && !c.audio?.mute);
   if (clickers.some(c => !cursors?.get(c.media)?.clicks)) return { why: 'click sounds' };
@@ -183,7 +185,7 @@ export function exportMixJob(doc, from, to, { codec, bitrate, rate = 48000, loud
     const m = mediaById(doc, c.media), file = c.fx && c.fx.file && !c.fx.bypass ? c.fx.file : m.file;
     if (keepsPitch(c)) {
       const s = stretchPlan(doc, c, start, total, rate, block);
-      if (s) { order.push(['s', stretched.length]); stretched.push({ src: srcOf(file), ...s }); stretchedClips.push(c); }
+      if (s) { order.push(['s', stretched.length]); stretched.push({ src: srcOf(file), ...s, pitch: pitchOf(c), tapePlain: !c.retime && c.audio?.keepPitch === false && (c.speed || 1) !== 1, dur: c.duration }); stretchedClips.push(c); }
       continue;
     }
     const p = clipPlan(doc, c, start, total, rate);
@@ -204,11 +206,13 @@ export function exportMixJob(doc, from, to, { codec, bitrate, rate = 48000, loud
       ms: Float64Array.from(clickTimes(c, data, m?.cursorOffset || 0)) };
   }) } : null;
   // time maps (reel-core 1.1) come after the effects section: a job with maps but no effects gets an empty one
-  const mapped = stretched.some(x => x.map);
-  const fx = fxTracks.length || busChain || mapped ? { chains: fxTracks.map(id => chainNumbers(doc.tracks.find(t => t.id === id).fx)), bus: busChain,
+  const mapped = stretched.some(x => x.map), pitched = stretched.some(x => x.pitch);
+  // the pitch section (1.18) comes after the time maps, which come after the effects: those go along (empty) with it
+  const fx = fxTracks.length || busChain || mapped || pitched ? { chains: fxTracks.map(id => chainNumbers(doc.tracks.find(t => t.id === id).fx)), bus: busChain,
     chainOf: order.map(([k, i]) => fxTracks.indexOf((k === 'p' ? plannedClips : stretchedClips)[i].track)) } : null;
   const stretch = stretched.length || fx ? { win: stretchWindow(rate), tol: Math.round(0.008 * rate), clips: stretched, order: order.map(([k, i]) => (k === 'p' ? i : plans.length + i)) } : null;
   return { job: { rate, total, mixGain: doc.mixGain ? 10 ** (doc.mixGain / 20) : 1, limiters, soft: !loud, codec, bitrate, sources, plans, ...(loud ? { loud } : {}),
     ...(clicks || stretch ? { clicks: clicks || { start, block, wave: new Float32Array(0), clips: [] } } : {}), ...(stretch ? { stretch } : {}), ...(fx ? { fx } : {}),
-    ...(mapped ? { maps: stretched.map(x => x.map || null) } : {}) } };
+    ...(mapped || pitched ? { maps: stretched.map(x => x.map || null) } : {}),
+    ...(pitched ? { pitch: stretched.map(x => ({ semis: x.pitch, tape: x.tapePlain, dur: x.dur })) } : {}) } };
 }

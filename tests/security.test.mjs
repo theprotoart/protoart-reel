@@ -58,10 +58,11 @@ test('injection: the page allows only its own scripts (no inline script, no eval
 
 test('bridge: every message from the page is checked to come from the editor (or the recording panel)', () => {
   const raw = main.match(/ipcMain\.(handle|on)\(/g) || [];
-  // the two wrappers (handle, on), the four HUD buttons, and nothing else talks to ipcMain directly
-  assert.equal(raw.length, 6, `ipcMain used directly ${raw.length} times`);
+  // the two wrappers (handle, on), the four HUD buttons, the HUD's who-won pick (1.23), and nothing else talks to ipcMain directly
+  assert.equal(raw.length, 7, `ipcMain used directly ${raw.length} times`);
   assert.match(main, /const handle = \(channel, fn\) => ipcMain\.handle\(channel, async \(event, \.\.\.args\) => \{\s*if \(!fromEditor\(event\)\) throw new Error\('Not allowed'\);/);
   assert.equal((main.match(/ipcMain\.on\('hud:[a-z]+', event => \{ if \(fromHud\(event\)\)/g) || []).length, 4);
+  assert.equal((main.match(/ipcMain\.on\('hud:won', \(event, i, w\) => \{ if \(fromHud\(event\)\) setWinner\(i, w\); \}\);/g) || []).length, 1);
 });
 
 test('commands: helpers are started without a shell, so text can’t become a command', () => {
@@ -102,11 +103,11 @@ test('secrets: no keys, tokens, passwords or personal paths in the tracked files
   let files;
   try { files = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n'); }
   catch {
-    const skip = /^(\.git|\.spike|node_modules|dist|_incoming|__pycache__|bin|.*\.app|.*\.screenflow|SAFE TO DELETE.*)$/;
+    const skip = /^(\.git|\.spike|\.electron-cache|node_modules|dist|_incoming|__pycache__|bin|.*\.app|.*\.screenflow|SAFE TO DELETE.*)$/;
     // and Rust's build output (git ignores it too, and it never ships; its build notes record local paths)
     const ignored = d => /^native[\\/]reel-core[\\/]target$/.test(d);
     const walk = d => fs.readdirSync(path.join(root, d), { withFileTypes: true }).flatMap(e => skip.test(e.name) || ignored(path.join(d, e.name)) ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
-    files = walk('').filter(f => !/(^|\/)(\.DS_Store|.*-log\.txt|.*\.log|.*\.pyc)$/.test(f) && !/\.(mov|mp4|m4a|wav|dmg|zip|tgz)$/.test(f));
+    files = walk('').filter(f => !/(^|\/)(\.DS_Store|.*-log\.txt|.*-log-older-macs\.txt|.*\.log|.*\.pyc)$/.test(f) && !/\.(mov|mp4|m4a|wav|dmg|zip|tgz)$/.test(f));
   }
   files = files.filter(f => f && !/\.(png|jpg|icns|sqlite|woff2)$/.test(f));
   const pats = [/sk-(ant-)?[A-Za-z0-9_-]{20,}/, /hf_[A-Za-z0-9]{30,}/, /(ghp|gho|ghu|ghs)_[A-Za-z0-9]{30,}|github_pat_\w{30,}/, /AKIA[0-9A-Z]{16}/, /AIza[\w-]{35}/,

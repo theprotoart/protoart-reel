@@ -36,3 +36,11 @@ test('every feature of this version has a help topic, and troubleshooting is its
   const fixes = searchTopics('', 'fix').hits;
   assert.ok(fixes.length >= 10 && fixes.every(t => t[3] === 'fix'));
 });
+
+test('help finds the versus video and two-window recording, each with its command', () => {
+  for (const [q, title, cmd] of [['versus', 'Make a versus video', 'versus'], ['vs', 'Make a versus video', 'versus'], ['two windows', 'Record two windows side by side', 'record'], ['dual screen', 'Record two windows side by side', 'record'], ['multiple screens', 'Record two windows side by side', 'record']]) {
+    const top = searchTopics(q).hits[0];
+    assert.equal(top?.[0], title, q);
+    assert.equal(top[4], cmd, q);
+  }
+});

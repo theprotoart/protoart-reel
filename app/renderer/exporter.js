@@ -1,6 +1,8 @@
 // Export dialog: built-in and saved presets, format (MP4 H.264 / HEVC, sound only, animated GIF or
 // PNG), size, frame rate, quality, range; an estimate of size and time; a batch list that exports
 // several versions in one go to one folder. Runs the export worker and streams the file to disk.
+import { flatten } from './lib/nest.js';
+import { FrameCache, animUrl, animsAt } from './lib/animframes.js';
 import { renderPending } from './trackplugins.js';
 import { can } from './capability.js';
 import { pref } from './prefs.js';
@@ -15,7 +17,7 @@ import { exportMixJob } from './lib/mixplan.js';
 import { videoJob } from './lib/videoplan.js';
 import { cursorAt } from './cursor.js';
 import { drawFrame } from './compositor.js';
-import { FORMATS as VFORMATS, reframeDoc, reframeable } from './lib/reframe.js';
+import { FORMATS as VFORMATS, reframeDoc, reframeable, guideCrop } from './lib/reframe.js';
 
 const SOUND = new Set(['aac', 'wav']); // sound-only formats
 const FORMATS = [['avc', 'MP4 · H.264 (plays everywhere)'], ['hevc', 'MP4 · HEVC (smaller, newer devices)'], ['aac', 'Sound only · AAC (.m4a)'], ['wav', 'Sound only · WAV (uncompressed, 24-bit)'], ['gif', 'Animated GIF'], ['apng', 'Animated PNG']];
@@ -60,9 +62,17 @@ export function estimate(s, canvas, secs) {
  * to the core as it goes (overlay.rs): the parts of the drawing that show, each a picture, and where a magnifying
  * call-out's lens goes; the same again as one short note when nothing changed.
  */
-export async function sendOverlays(app, doc, job, W, H, cursor, send) {
+export async function sendOverlays(app, doc, job, W, H, cursor, send, onStage = () => {}, stalled = () => false) {
+  onStage('getting the titles ready');
   const canvas = new OffscreenCanvas(W, H), ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  // (1.21) whether anything's been drawn since the canvas was last read: reading a 4K canvas back is ~35 MB, and a
+  // call-out frame reads it before each of the core's steps (its blur, its lens), mostly with nothing on it
+  let drawn = false;
+  for (const m of ['fill', 'stroke', 'fillRect', 'strokeRect', 'fillText', 'strokeText', 'drawImage', 'putImageData']) {
+    const f = ctx[m].bind(ctx);
+    ctx[m] = (...a) => { drawn = true; return f(...a); };
+  }
   // the pictures graphics show (an end screen's thumbnails…)
   const images = new Map();
   for (const c of doc.clips.filter(x => x.type === 'element')) {
@@ -72,8 +82,21 @@ export async function sendOverlays(app, doc, job, W, H, cursor, send) {
       if (m && m.kind === 'image') { try { images.set(m.id, await createImageBitmap(await (await fetch(`app://reel/m/${app.token}/${encodeURIComponent(m.file)}`)).blob())); } catch { /* drawn without it */ } }
     }
   }
-  await document.fonts?.ready;
-  const sources = { frame: () => null, image: id => images.get(id) || null, cursor, input: cursor?.input || (() => null), fx: () => null, lut: () => null, matte: () => null };
+  onStage('loading fonts');
+  // (never waits more than 10 s for fonts: one that doesn't load is drawn with a fallback, 1.15)
+  await Promise.race([document.fonts?.ready, new Promise(r => setTimeout(r, 10000))]);
+  onStage('drawing the titles');
+  // the core takes each frame's drawing when it gets to that frame, which can be many minutes of other frames later
+  // (and a long edit's next part starts only when the one before is done): only a core that has drawn nothing for
+  // two minutes, while waiting for the drawing, counts as stopped (stalled(): from its progress)
+  const sendRaw = send;
+  send = data => new Promise((ok, no) => {
+    const iv = setInterval(() => { if (stalled()) { clearInterval(iv); no(new Error('the Rust core stopped drawing frames')); } }, 5000);
+    sendRaw(data).then(v => { clearInterval(iv); ok(v); }, e => { clearInterval(iv); no(e); });
+  });
+  // (1.21) imported animations: their frames as they come (a few kept)
+  const anims = new FrameCache(async (id, i) => createImageBitmap(await (await fetch(animUrl(app.token, id, i))).blob()), { keep: 8, ahead: 0, close: b => b.close?.() });
+  const sources = { frame: () => null, image: id => (typeof id === 'string' && id.startsWith('anim:') ? anims.get(id) : images.get(id) || null), cursor, input: cursor?.input || (() => null), fx: () => null, lut: () => null, matte: () => null };
   let prev = null;
   // frames the core can't draw yet (1.14): the usual export's worker draws them whole, one at a time, in order
   const whole = new Set(job.whole || []);
@@ -115,6 +138,8 @@ export async function sendOverlays(app, doc, job, W, H, cursor, send) {
     let size = 4;
     // what's on the canvas so far, as the smallest picture that holds it, then a clear canvas
     const flush = () => {
+      if (!drawn) return; // nothing on the canvas: nothing to send
+      drawn = false;
       const d = ctx.getImageData(0, 0, W, H).data, u = new Uint32Array(d.buffer);
       let x0 = W, y0 = H, x1 = -1, y1 = -1;
       for (let y = 0; y < H; y++) {
@@ -133,9 +158,10 @@ export async function sendOverlays(app, doc, job, W, H, cursor, send) {
     };
     // background graphics (1.13): each into its slot, numbered as lib/frameplan.js numbers them
     // (and device frames: 'frame:' + the clip's id) — numbered as the frame's plan numbers its slots
+    await anims.ensure(animsAt(doc, t));
     const keys = framePlan(doc, t, W, H, undefined, cursor, { luts: job.luts }).slotKeys || [];
     const slot = id => { flush(); const k = id == null ? -1 : keys.indexOf(id); parts.push({ mark: id == null ? 0xffffffff : k < 0 ? 63 : k }); size += 5; }; // (63: a slot no frame has, so drawing the plan doesn't expect is never shown)
-    drawFrame(ctx, doc, t, sources, { overlayOnly: true, slot, lens: L => { flush(); if (L.blurOut) { parts.push({ blur: L }); size += 1 + 16 + 4 + L.pts.length * 16; } else { parts.push({ lens: L }); size += 1 + 40 + 4 + L.pts.length * 16; } } });
+    drawFrame(ctx, doc, t, sources, { overlayOnly: true, slot, lens: Object.assign(L => { flush(); if (L.dim) { parts.push({ dim: L }); size += 1 + 8 + 4 + L.pts.length * 16; } else if (L.blurOut) { parts.push({ blur: L }); size += 1 + 16 + 4 + L.pts.length * 16; } else { parts.push({ lens: L }); size += 1 + 40 + 4 + L.pts.length * 16; } }, { dims: (job.core || 0) >= 21 }) });
     flush();
     // overlay.rs's format
     const out = new Uint8Array(size), dv = new DataView(out.buffer);
@@ -144,6 +170,7 @@ export async function sendOverlays(app, doc, job, W, H, cursor, send) {
     u32(parts.length);
     for (const p of parts) {
       if (p.mark != null) { out[o++] = 3; u32(p.mark); }
+      else if (p.dim) { out[o++] = 4; f64(p.dim.alpha); u32(p.dim.pts.length); for (const [x, y] of p.dim.pts) { f64(x); f64(y); } }
       else if (p.blur) { out[o++] = 2; f64(p.blur.sigma); f64(p.blur.alpha); u32(p.blur.pts.length); for (const [x, y] of p.blur.pts) { f64(x); f64(y); } }
       else if (p.lens) { out[o++] = 1; [p.lens.cx, p.lens.cy, p.lens.zoom, p.lens.blur, p.lens.alpha].forEach(f64); u32(p.lens.pts.length); for (const [x, y] of p.lens.pts) { f64(x); f64(y); } }
       else { out[o++] = 0; [p.x, p.y, p.w, p.h].forEach(u32); out.set(p.px, o); o += p.px.length; }
@@ -158,14 +185,16 @@ export async function sendOverlays(app, doc, job, W, H, cursor, send) {
   await send(null);
 }
 
-export function openExport(app) {
+export function openExport(app, { shorts = null } = {}) {
   const doc = app.doc;
   if (!doc || !duration(doc)) { toast('Nothing on the timeline yet.'); return; }
   let last = null; try { last = JSON.parse(localStorage.getItem('reel.exportLast') || 'null'); } catch { /* fine */ }
   const st = { codec: 'avc', height: 1080, mbps: 12, fps: doc.canvas.fps || 30, width: 640, dither: true, loop: true, ...(last || {}), presetId: last?.presetId || 'web' };
   st.vauto = last?.vauto ?? true; st.vfit = last?.vfit || 'follow';
+  // (1.16) the viewer's 9:16 guide is showing: a vertical export keeps what's inside it
+  if (app.frameGuide?.kind === 'vertical') st.vfit = 'guide';
   const wide = doc.canvas.width > doc.canvas.height;
-  const VFITS = [['follow', 'Follow the action'], ['blur', 'Over a blurred copy'], ['zoom', 'Over a zoomed copy'], ['bars', 'Whole, with black bars']];
+  const VFITS = [['follow', 'Follow the action'], ['guide', 'What’s inside the viewer’s 9:16 guide'], ['blur', 'Over a blurred copy'], ['zoom', 'Over a zoomed copy'], ['bars', 'Whole, with black bars']];
   st.range = doc.range && doc.range.out > doc.range.in ? 'inout' : 'all';
   const sel = app.selection.clips.map(id => doc.clips.find(c => c.id === id)).filter(Boolean);
   const ranges = [['all', `Whole timeline (${fmtTime(duration(doc))})`]];
@@ -310,6 +339,19 @@ export function openExport(app) {
         b.state ? null : el('button', { class: 'mini', text: '×', title: 'Remove from the batch', onclick: () => { batch.splice(i, 1); drawBatch(); } })))] : wide ? [el('div', { class: 'row' }, el('span', { class: 'note', style: { flex: 1 }, text: 'Need it for several platforms? Add versions to a batch and leave it running.' }), pair)] : []));
   };
 
+  // (1.20) FIND SHORTS: each short its own vertical export, in one batch (the long edit untouched)
+  if (shorts?.length) {
+    const p = allPresets().find(x => x.id === 'rec-vertical') || allPresets().find(x => x.vertical);
+    if (p) {
+      const { fpsMax, why, hint, name, group, id: pid, vertical, ...rest } = p; void fpsMax; void why; void hint; void group; void pid; void name;
+      shorts.forEach((sh, i) => {
+        const s = { codec: 'avc', height: 0, mbps: 0, q: 1, targetMB: 0, abr: 0, hw: undefined, dither: true, loop: true, ...rest, fps: presetFps(p, doc.canvas.fps || 30), vertical: vertical && wide ? (st.vfit || 'follow') : null };
+        const { w, h } = sizeFor(s, canvasOf(s));
+        const title = String(sh.title || '').replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 60);
+        batch.push({ s, from: sh.from, to: sh.to, label: `Short ${i + 1} · ${w}×${h}`, rangeLabel: `${fmtTime(sh.from).replace(/\.\d$/, '')} – ${fmtTime(sh.to).replace(/\.\d$/, '')}${title ? ` · ${title}` : ''}`, suffix: `Short ${i + 1}${title ? ` - ${title}` : ''}` });
+      });
+    }
+  }
   drawPresets(); drawSettings(); drawBatch();
   const masterBox = el('span', { style: { flex: 1 } }, masterSummary());
   const body = el('div', { class: 'export' },
@@ -332,7 +374,8 @@ export function openExport(app) {
   let worker = null, handle = null, running = false, stopBatch = false;
 
   /** Runs one export into an open file handle. Resolves to the saved name, or throws. */
-  const project = doc;
+  // (1.16) what's exported is what plays: nested clips laid out as their clips (lib/nest.js)
+  const project = flatten(doc);
   let vctl = null;
   const runOne = (s, from, to, h) => new Promise(async (resolve, reject) => {
     handle = h;
@@ -342,7 +385,8 @@ export function openExport(app) {
     // a vertical version of a wide project: a vertical copy made for this export (where the action is, found in the
     // part being exported), the project left as it is
     let doc = project;
-    if (s.vertical) {
+    // (1.16) what's inside the viewer's 9:16 guide: the project as it is, drawn wide and cut to the guide (export-worker)
+    if (s.vertical && s.vertical !== 'guide') {
       vctl = new AbortController();
       try {
         const copy = structuredClone(project);
@@ -376,7 +420,7 @@ export function openExport(app) {
     // the recorded clicks of clips that play click sounds, for the core to add them (read from the cursor files)
     const cursors = new Map();
     // an MP4 the Rust core draws, with a loudness target (1.12): the core mixes and masters its sound too
-    const vidCore = !SOUND.has(s.codec) && !anim && pref('rustVideo') && !!app.api.coreVideoExport && !!app.api.coreMixToMedia && loud != null && !plugChain.length;
+    const vidCore = !SOUND.has(s.codec) && !anim && s.vertical !== 'guide' && pref('rustVideo') && !!app.api.coreVideoExport && !!app.api.coreMixToMedia && loud != null && !plugChain.length;
     if ((SOUND.has(s.codec) || vidCore) && app.api.coreMixExport) {
       for (const c of doc.clips.filter(x => x.cursor?.clickSound > 0 && !x.audio?.mute)) {
         const cm = mediaById(doc, c.media);
@@ -438,7 +482,7 @@ export function openExport(app) {
     // an MP4 the Rust core can draw (Settings › Processing, on by default since 1.15): the Mac's decoder, the core and the
     // Mac's encoder make it, with the sound mixed here first; anything it can't do exports the usual way below
     const fps0 = s.fps || 30;
-    if (!SOUND.has(s.codec) && !anim && pref('rustVideo') && app.api.coreVideoExport && (loud == null || vidMix)) {
+    if (!SOUND.has(s.codec) && !anim && s.vertical !== 'guide' && pref('rustVideo') && app.api.coreVideoExport && (loud == null || vidMix)) {
       // the recorded pointer of clips with pointer effects (the core draws those too), read as the editor's export does
       const tracks = new Map();
       for (const c of doc.clips.filter(x => x.type === 'media' && x.start < to && x.start + x.duration > from && ((x.cursor ? x.cursor.show !== false : mediaById(doc, x.media)?.pointerSeparate) || x.keystrokes?.show))) {
@@ -446,7 +490,7 @@ export function openExport(app) {
         if (!cm?.cursor || tracks.has(cm.id)) continue;
         try { tracks.set(cm.id, await (await fetch(`app://reel/m/${app.token}/${encodeURIComponent(cm.cursor)}`)).json()); } catch { /* none: no effects drawn, as the editor */ }
       }
-      const cursor = (c, st) => { const cm = mediaById(doc, c.media), data = cm && tracks.get(cm.id); return data ? cursorAt(data, cm.cursorOffset || 0, st, c.cursor?.smooth || 0) : null; };
+      const cursor = (c, st) => { const cm = mediaById(doc, c.media), data = cm && tracks.get(cm.id); return data ? cursorAt(data, cm.cursorOffset || 0, st, c.cursor?.smooth || 0, cm.cursorWin) : null; };
       cursor.input = c => { const cm = mediaById(doc, c.media); return (cm && tracks.get(cm.id)) || null; };
       // LUT files the clips use (1.13): read now, their tables go to the core with the job
       const luts = new Map();
@@ -489,8 +533,10 @@ export function openExport(app) {
           }
           status.textContent = 'Drawing the frames (Rust core)…';
           const t0 = performance.now();
+          let lastMove = performance.now(); // (the core's last progress: sendOverlays's stall check)
           const off = app.api.onCoreProgress?.((id, f) => {
             if (id !== h.id) return;
+            lastMove = performance.now();
             const k = 0.15 + f * 0.85, left = ((performance.now() - t0) / 1000) * (1 - f) / Math.max(f, 0.001);
             progress.firstChild.style.width = (k * 100).toFixed(1) + '%';
             status.textContent = `Frame ${Math.round(f * job.frames)} of ${job.frames} · Rust core · about ${fmtTime(left).replace(/\.\d$/, '')} left`;
@@ -502,10 +548,15 @@ export function openExport(app) {
               // a long edit in parts (1.15)
               ...(job.parts.length > 1 ? { parts: job.parts.map(pt => ({ frames: pt.frames, body: pt.body, overlay: pt.overlays.length > 0, sources: pt.sources.map(x => ({ file: x.file, from: x.from, to: x.to, w: x.w, h: x.h })) })) } : {}) });
             // titles, call-outs, graphics…: drawn here as the core goes, and handed to it frame by frame
-            const drawing = job.overlays.length ? sendOverlays(app, doc, job, w, hh, cursor, data => app.api.coreOverlay(h.id, data)).catch(e => e) : null;
-            r = await running;
-            const derr = drawing && await drawing;
-            if (derr instanceof Error && !r) throw derr;
+            // (1.15) if the editor's drawing fails, the core is stopped (it would wait for it for ever) and the reason given
+            let drawErr = null;
+            const drawing = job.overlays.length ? sendOverlays(app, doc, job, w, hh, cursor, data => app.api.coreOverlay(h.id, data), st => { if (performance.now() - t0 < 600000) status.textContent = `Drawing the frames (Rust core)… ${st}`; }, () => performance.now() - lastMove > 120000)
+              .catch(e => { drawErr = e; app.api.coreVideoAbort?.(h.id); return e; }) : null;
+            try { r = await running; }
+            catch (e) { if (drawErr && !/Cancelled/.test(String(drawErr.message))) throw new Error(`the titles couldn’t be drawn: ${drawErr.message}`); throw e; }
+            // (the editor's drawing stops once the core has; when the core didn't run at all, null: this build hasn't
+            // the export helpers, and that's the reason given, not the drawing that had nowhere to go, 1.15)
+            if (drawing) await drawing;
           } finally { off?.(); }
           if (r && innerText) { status.textContent = 'Adding chapters and captions…'; await app.api.exportTextTracks?.(r.name, innerText).catch(e => toast(`Couldn’t put the chapters and captions inside the movie (${e.message}); the movie is fine without them.`, 6000)); }
           if (r) {
@@ -517,7 +568,7 @@ export function openExport(app) {
         } catch (err) {
           if (/Cancelled/.test(err.message)) { cleanup(); reject(new Error('Export cancelled.')); return; }
           toast(`The Rust core couldn’t draw this one (${err.message}); exporting it the usual way.`, 6000);
-          usual = 'drawn the usual way: the Rust core failed';
+          usual = `drawn the usual way: the Rust core failed (${String(err.message || err).slice(0, 160)})`; // (the reason stays on the dialog, 1.15)
         }
       }
     }
@@ -566,6 +617,7 @@ export function openExport(app) {
     };
     const fps = s.fps || 30;
     worker.postMessage({ type: 'start', doc: JSON.parse(JSON.stringify(doc)), token: app.token, opts: { stretchMax: can('stretchLong').ok ? 1200 : 600,
+      crop: s.vertical === 'guide' ? guideCrop(project.canvas, VFORMATS.vertical) : null,
       width: w, height: hh, fps, codec: s.codec, motionBlur: st.motionBlur && !SOUND.has(s.codec) ? 4 : 0, kind: s.codec === 'aac' ? 'm4a' : s.codec === 'wav' ? 'wav' : anim ? s.codec : 'mp4', from, to,
       bitrate: videoBitrate(s, w, hh, fps, to - from), audioBitrate: s.abr ? s.abr * 1000 : Number(pref('audioBitrate')) || 192000, hardware: s.hw ? true : pref('encoder') !== 'software',
       masterFile, loudness: loud, ceiling: m.ceiling, dither: s.dither !== false, loop: s.loop !== false, text: innerText,

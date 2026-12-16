@@ -30,7 +30,9 @@ export function el(tag, attrs = {}, ...kids) {
 export const $ = (sel, root = document) => root.querySelector(sel);
 
 let toastTimer = null;
+let panelToast = null; // a panel window in front (see panelWindow): its own note shows there too
 export function toast(msg, ms = 2600) {
+  try { panelToast?.(msg, ms); } catch { /* the panel just closed */ }
   const t = $('#toast');
   t.textContent = msg;
   t.classList.add('show');
@@ -106,7 +108,68 @@ export function dragBy(box, handle) {
   handle.addEventListener('dblclick', e => { if (!skip(e)) box.style.translate = ''; });
 }
 
+/**
+ * (1.12) A panel in a real window of its own (Settings): it moves anywhere on the screen, outside Reel's window too,
+ * and stays over it. The page is the editor's: its controls work exactly as in modal() (same code, same app),
+ * only drawn in the other window. Remembers where it was. Falls back to modal() if the window can't open.
+ * Same { close, body, root, foot } back, plus win.
+ */
+const openPanels = new Map();
+export function panelWindow(name, title, body, buttons = [], { width = 1040, height = 720, onClose } = {}) {
+  openPanels.get(name)?.close();
+  const key = 'reel.panel.' + name;
+  let at = null; try { at = JSON.parse(localStorage.getItem(key) || 'null'); } catch { /* where macOS puts it */ }
+  const w0 = Math.round(at?.w || width), h0 = Math.round(at?.h || height);
+  const place = at && Number.isFinite(at.x) ? `,left=${Math.round(at.x)},top=${Math.round(at.y)}` : '';
+  let w = null;
+  try { w = window.open('about:blank', 'reel-panel-' + name, `width=${w0},height=${h0}${place}`); } catch { w = null; }
+  if (!w || !w.document) return modal(title, body, buttons, { wide: true, onClose });
+  const d = w.document;
+  d.title = title;
+  // the editor's look: its style sheets, theme and skin
+  for (const n of document.querySelectorAll('link[rel="stylesheet"], style')) {
+    const c = d.importNode(n, true);
+    if (c.tagName === 'LINK') c.href = n.href; // whole address: the new page has none of its own
+    d.head.append(c);
+  }
+  for (const a of document.documentElement.attributes) d.documentElement.setAttribute(a.name, a.value);
+  d.documentElement.classList.add('panel-win');
+  d.body.className = document.body.className;
+  const foot = el('div', { class: 'modal-foot' });
+  const box = el('div', { class: 'modal wide panel' }, el('div', { class: 'modal-body' }, body), foot);
+  const note = el('div', { class: 'panel-toast' });
+  let closed = false, noteTimer = 0;
+  const remember = () => { try { localStorage.setItem(key, JSON.stringify({ x: w.screenX, y: w.screenY, w: w.outerWidth, h: w.innerHeight })); } catch { /* fine */ } };
+  const finish = () => {
+    if (closed) return; closed = true;
+    openPanels.delete(name);
+    if (panelToast === showNote) panelToast = null;
+    clearInterval(placeTimer);
+    if (onClose) onClose();
+  };
+  const close = () => { if (!closed) remember(); finish(); try { w.close(); } catch { /* gone */ } };
+  const showNote = (msg, ms) => { if (!w.document.hasFocus()) return; note.textContent = msg; note.classList.add('show'); clearTimeout(noteTimer); noteTimer = setTimeout(() => note.classList.remove('show'), ms); };
+  w.addEventListener('focus', () => { panelToast = showNote; });
+  w.addEventListener('blur', () => { if (panelToast === showNote) panelToast = null; });
+  w.addEventListener('pagehide', () => { remember(); finish(); });
+  w.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); close(); } });
+  const placeTimer = setInterval(() => { if (w.closed) finish(); else remember(); }, 2000);
+  for (const b of buttons) {
+    const btn = el('button', { class: b.cls || 'hw', text: b.label, onclick: () => b.onClick(close, btn) });
+    if (b.id) btn.id = b.id;
+    foot.append(btn);
+  }
+  if (!buttons.length) foot.remove();
+  d.body.append(box, note);
+  panelToast = showNote;
+  w.focus();
+  const h = { close, body, root: box, foot, win: w };
+  openPanels.set(name, h);
+  return h;
+}
+
 export function modal(title, body, buttons = [], { wide = false, onClose } = {}) {
+  try { window.focus(); } catch { /* a panel window was in front: the question shows in Reel's window */ }
   const foot = el('div', { class: 'modal-foot' });
   const box = el('div', { class: 'modal' + (wide ? ' wide' : '') },
     el('div', { class: 'modal-head' }, el('h2', { text: title }), el('div', { class: 'spacer' }), el('button', { class: 'mini', text: '×', title: 'Close', onclick: () => close() })),

@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Name and title</title>
+<meta name="description" content="Your name and a line under it, with coloured bars sliding in. Sits at the bottom left.">
+<meta name="reel-order" content="5">
+<script type="application/json" id="reel-fields">{
+  "name": { "label": "Name", "value": "The ProtoArt" },
+  "role": { "label": "Under it", "value": "Making AI art on a Mac" },
+  "color": { "label": "Colour", "type": "color", "value": "#ffb02a" }
+}</script>
+<style>
+  html, body { margin: 0; background: transparent; }
+  #stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; font-family: "Avenir Next", "Helvetica Neue", system-ui, sans-serif; }
+  .lt { position: absolute; left: 110px; bottom: 140px; }
+  .bar { position: absolute; left: -30px; top: 0; width: 14px; height: 100%; background: var(--color); transform: scaleY(0); transform-origin: top; animation: bar 0.4s ease-out both; }
+  .name { display: inline-block; padding: 12px 30px; background: rgba(14,14,18,.92); color: #fff; font-size: 78px; font-weight: 900; clip-path: inset(0 100% 0 0);
+    animation: wipe 0.6s 0.2s cubic-bezier(.6, 0, .2, 1) both; }
+  .role { display: block; width: fit-content; margin-top: 8px; padding: 8px 26px; background: var(--color); color: #111; font-size: 40px; font-weight: 800; clip-path: inset(0 100% 0 0);
+    animation: wipe 0.5s 0.55s cubic-bezier(.6, 0, .2, 1) both; }
+  @keyframes bar { to { transform: scaleY(1); } }
+  @keyframes wipe { to { clip-path: inset(0 0 0 0); } }
+</style></head>
+<body><div id="stage" data-composition-id="Name and title" data-width="1920" data-height="1080">
+  <div class="lt"><div class="bar"></div><div class="name" data-field="name">The ProtoArt</div><div class="role" data-field="role">Making AI art on a Mac</div></div>
+</div></body></html>

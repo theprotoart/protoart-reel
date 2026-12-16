@@ -35,6 +35,7 @@ export function tidy(samples, rate) {
  * Returns { root, stop() } (stop releases the microphone, e.g. when the dialog closes).
  */
 export function voiceRecorder(app, { onSaved, onStatus = () => {} } = {}) {
+  const say = t => { status.textContent = t; onStatus(''); };
   let idx = 0;
   const passage = el('textarea', { class: 'kit-read', rows: 3, spellcheck: false, title: 'Read this aloud. You can change the words first: what’s here must be what you say.' });
   passage.value = PASSAGES[idx];
@@ -43,11 +44,13 @@ export function voiceRecorder(app, { onSaved, onStatus = () => {} } = {}) {
   const clock = el('span', { class: 'kit-rec-clock', text: '0:00' });
   const recB = el('button', { class: 'hw kit-rec-btn', text: '● RECORD' });
   const listenB = el('button', { class: 'tool hidden', text: '▶ Listen' });
+  const status = el('p', { class: 'note kit-rec-status' }); // right under the buttons, where you're looking
   const saveB = el('button', { class: 'hw amber hidden', text: 'SAVE MY VOICE' });
   const root = el('div', { class: 'kit-rec' },
     el('p', { class: 'note', text: 'Read this aloud in your normal voice, in a quiet room (about 15 seconds). Reel uses the microphone chosen for recording.' }),
     passage, el('div', { class: 'btn-row' }, other),
     el('div', { class: 'row kit-rec-row' }, recB, meter, clock),
+    status,
     el('div', { class: 'btn-row' }, listenB, saveB));
 
   let stream = null, ctx = null, rec = null, chunks = [], raf = 0, t0 = 0, took = null, player = null, timer = 0;
@@ -61,10 +64,21 @@ export function voiceRecorder(app, { onSaved, onStatus = () => {} } = {}) {
 
   async function start() {
     took = null; listenB.classList.add('hidden'); saveB.classList.add('hidden'); player?.pause();
+    const clean = { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    const mic = recMic();
     try {
-      const mic = recMic();
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(mic ? { deviceId: { exact: mic } } : {}), channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-    } catch { onStatus('The microphone isn’t available. Allow Reel in System Settings › Privacy & Security › Microphone.'); return; }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(mic ? { deviceId: { exact: mic } } : {}), ...clean } });
+    } catch (e) {
+      // (1.12) the microphone picked for recording isn't here any more (unplugged, or macOS gave it a new id): the
+      // Mac's own one instead, rather than nothing at all
+      if (mic && e?.name !== 'NotAllowedError') {
+        try { stream = await navigator.mediaDevices.getUserMedia({ audio: clean }); say('The microphone picked for recording wasn’t found, so the Mac’s own one is used.'); } catch (e2) { e = e2; }
+      }
+      if (!stream) {
+        say(e?.name === 'NotAllowedError' ? 'Reel isn’t allowed to use the microphone. Turn on ProtoArt Reel in System Settings › Privacy & Security › Microphone.' : `The microphone isn’t available (${e?.message || e?.name || 'no microphone'}).`);
+        return;
+      }
+    }
     ctx = new AudioContext();
     const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
     const buf = new Float32Array(1024);
@@ -73,7 +87,7 @@ export function voiceRecorder(app, { onSaved, onStatus = () => {} } = {}) {
     rec.onstop = finish;
     rec.start(250); t0 = performance.now();
     recB.textContent = '■ STOP'; recB.classList.add('lit'); passage.readOnly = true; other.disabled = true;
-    onStatus('Recording… read the passage, then press STOP.');
+    say('Recording… read the passage, then press STOP.');
     const tick = () => {
       if (!root.isConnected) { stop(); release(); return; } // the dialog closed: let go of the microphone
       an.getFloatTimeDomainData(buf); let p = 0; for (const v of buf) p = Math.max(p, Math.abs(v)); showLevel(p);
@@ -89,19 +103,19 @@ export function voiceRecorder(app, { onSaved, onStatus = () => {} } = {}) {
     const secs = (performance.now() - t0) / 1000;
     release(); rec = null;
     recB.textContent = '● RECORD AGAIN'; recB.classList.remove('lit'); passage.readOnly = false; other.disabled = false;
-    if (secs < MIN) { onStatus(`That was ${secs.toFixed(0)} seconds. Read the whole passage (at least ${MIN} seconds).`); return; }
+    if (secs < MIN) { say(`That was ${secs.toFixed(0)} seconds. Read the whole passage (at least ${MIN} seconds).`); return; }
     try {
       const blob = new Blob(chunks, { type: chunks[0]?.type || 'audio/webm' });
       const dec = await new AudioContext().decodeAudioData(await blob.arrayBuffer());
       const mono = new Float32Array(dec.length);
       for (let c = 0; c < dec.numberOfChannels; c++) { const d = dec.getChannelData(c); for (let i = 0; i < d.length; i++) mono[i] += d[i] / dec.numberOfChannels; }
       const t = tidy(mono, dec.sampleRate);
-      if (t.peak < 0.01) { onStatus('Nothing was heard. Check the microphone (Settings › Recording) and try again.'); return; }
-      if (t.seconds < MIN - 1) { onStatus('Only a few seconds of speech were heard. Read the whole passage and try again.'); return; }
+      if (t.peak < 0.01) { say('Nothing was heard. Check the microphone (Settings › Recording) and try again.'); return; }
+      if (t.seconds < MIN - 1) { say('Only a few seconds of speech were heard. Read the whole passage and try again.'); return; }
       took = { samples: t.samples, rate: dec.sampleRate, blob };
       listenB.classList.remove('hidden'); saveB.classList.remove('hidden');
-      onStatus(`${t.seconds.toFixed(0)} seconds recorded${t.peak > 0.98 ? ' (it was very loud: if it sounds distorted, move back a little and record again)' : ''}. Listen back, then save it.`);
-    } catch (e) { onStatus(`Couldn’t read the recording: ${e.message}`); }
+      say(`${t.seconds.toFixed(0)} seconds recorded${t.peak > 0.98 ? ' (it was very loud: if it sounds distorted, move back a little and record again)' : ''}. Listen back, then save it.`);
+    } catch (e) { say(`Couldn’t read the recording: ${e.message}`); }
   }
 
   recB.onclick = () => (rec ? stop() : start());
@@ -115,12 +129,12 @@ export function voiceRecorder(app, { onSaved, onStatus = () => {} } = {}) {
   saveB.onclick = async () => {
     if (!took) return;
     const words = passage.value.replace(/\s+/g, ' ').trim();
-    if (words.split(' ').length < 4) { onStatus('The passage box is empty: put back the words you read.'); return; }
+    if (words.split(' ').length < 4) { say('The passage box is empty: put back the words you read.'); return; }
     const name = await promptText('Save your voice', 'Name the voice (for example, your own name):', 'My voice', 'Save voice');
     if (!name) return;
     saveB.disabled = true;
     try { const v = await app.api.kittenSaveVoice(name, took.samples, took.rate, words); player?.pause(); onSaved?.(v); }
-    catch (e) { onStatus(String(e?.message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '')); }
+    catch (e) { say(String(e?.message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '')); }
     saveB.disabled = false;
   };
 

@@ -1,11 +1,13 @@
 // Word-for-word speech in the background (1.11): a new recording's microphone is written down while you're not working
 // (after 15 s without a click, never while playing), so 💬 FILLER WORDS on it is instant later. Once per recording
 // (the transcript is kept beside it); stopped by a new recording or another project, and quiet unless it finishes.
+// Then (1.12) Reel lists its fillers and asks whether to clean the recording up (always asks; never cuts by itself).
 // Settings › Processing turns it off.
 import { toast } from './ui.js';
 import { pref } from './prefs.js';
 import { ensureSource } from './fx.js';
 import { speechPrefs } from './transcript.js';
+import { offerCleanup } from './umspanel.js';
 
 let lastActivity = Date.now();
 if (typeof window !== 'undefined') for (const ev of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(ev, () => { lastActivity = Date.now(); }, { capture: true, passive: true });
@@ -37,7 +39,10 @@ async function run(app) {
         const src = m.kind === 'audio' && /\.wav$/i.test(m.file) ? m.file : await ensureSource(app, m);
         if (job.token !== app.token) continue;
         const r = await app.api.verbatimWords(app.token, src, speechPrefs().locale, 0, m.duration || 1e9);
-        if (r && !r.cached) toast(`✍ “${m.name}” is written down word for word: 💬 FILLER WORDS on it is instant now.`, 4000);
+        if (!r || job.token !== app.token) continue;
+        // its ums listed, and the question: clean it up? (quiet, apart from a note, when there's nothing to cut)
+        if (pref('vbOfferCleanup') !== false) await offerCleanup(app, m.id);
+        else if (!r.cached) toast(`✍ “${m.name}” is written down word for word: 💬 FILLER WORDS on it is instant now.`, 4000);
       } catch { /* stopped (a new recording frees the memory) or failed: FILLER WORDS does it when asked */ }
     }
   } finally { running = false; }

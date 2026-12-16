@@ -15,6 +15,9 @@ pub struct Grade {
     pub sharpen: f64, pub vignette: f64, pub bw: f64, pub aberr: f64,
     /// green screen: the key colour (0..1), tolerance, softness, spill
     pub key: Option<([f64; 3], f64, f64, f64)>,
+    /// (1.20) like Photoshop's Color Range: more colours to take out (+), colours to keep (−), and how much brightness
+    /// counts in telling colours apart (0: only the hue, as a green screen wants)
+    pub key_more: Vec<[f64; 3]>, pub key_keep: Vec<[f64; 3]>, pub key_luma: f64,
     pub m_mul: [f64; 3], pub m_add: [f64; 3], pub lift: [f64; 3], pub gam: [f64; 3], pub gain: [f64; 3],
     /// a LUT file and how much of it (1.13)
     pub lut: Option<(std::sync::Arc<Lut>, f64)>,
@@ -116,10 +119,17 @@ pub fn grade(p: &Picture, g: &Grade, mask: Option<&Picture>) -> Picture {
                 for i in 0..3 { let blur = (r[i] + l[i] + d[i] + t[i]) * 0.25; c[i] += (c[i] - blur) * g.sharpen * 2.0; }
             }
             if let Some((k, tol, soft, spill)) = g.key {
-                let (yc, kc) = (ycbcr(c), ycbcr(k));
-                let dist = (yc[1] - kc[1]).hypot(yc[2] - kc[2]);
-                let alpha = smoothstep(tol, tol + soft.max(0.001), dist);
-                let sp = (1.0 - dist / (tol * 2.5).max(0.001)).clamp(0.0, 1.0) * spill;
+                let yc = ycbcr(c);
+                // (1.20) the nearest of the colours taken out; brightness counted as much as key_luma says
+                let far = |kk: [f64; 3]| { let kc = ycbcr(kk); let dl = (yc[0] - kc[0]) * g.key_luma; (yc[1] - kc[1]).hypot(yc[2] - kc[2]).hypot(dl) };
+                let mut dist = if g.key_luma == 0.0 { let kc = ycbcr(k); (yc[1] - kc[1]).hypot(yc[2] - kc[2]) } else { far(k) };
+                for &m in &g.key_more { dist = dist.min(far(m)); }
+                let mut alpha = smoothstep(tol, tol + soft.max(0.001), dist);
+                // and the colours kept: near one, it stays (and isn't de-spilled)
+                let mut kept = 0.0f64;
+                for &m in &g.key_keep { kept = kept.max(1.0 - smoothstep(tol, tol + soft.max(0.001), far(m))); }
+                if kept > 0.0 { alpha = alpha.max(kept); }
+                let sp = (1.0 - dist / (tol * 2.5).max(0.001)).clamp(0.0, 1.0) * spill * (1.0 - kept);
                 let l = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
                 for i in 0..3 { c[i] = c[i] + (l - c[i]) * sp; }
                 a *= alpha;
@@ -167,7 +177,7 @@ mod tests {
     fn plain() -> Grade {
         Grade { gw: 2, gh: 2, exposure: 0.0, contrast: 0.0, saturation: 0.0, vibrance: 0.0, temperature: 0.0, tint: 0.0, highlights: 0.0, shadows: 0.0,
             in_black: 0.0, in_white: 1.0, gamma_v: 1.0, out_black: 0.0, out_white: 1.0, brightness: 0.0, sharpen: 0.0, vignette: 0.0, bw: 0.0, aberr: 0.0,
-            key: None, m_mul: [1.0; 3], m_add: [0.0; 3], lift: [0.0; 3], gam: [1.0; 3], gain: [1.0; 3], lut: None, matte: None }
+            key: None, key_more: vec![], key_keep: vec![], key_luma: 0.0, m_mul: [1.0; 3], m_add: [0.0; 3], lift: [0.0; 3], gam: [1.0; 3], gain: [1.0; 3], lut: None, matte: None }
     }
     fn solid(c: [u8; 4]) -> Picture { Picture { w: 2, h: 2, rgba: (0..4).flat_map(|_| c).collect() } }
     #[test]
@@ -191,6 +201,22 @@ mod tests {
         assert_eq!(grade(&p, &g, None).rgba[3], 0);
         let q = solid([200, 60, 60, 255]);
         assert_eq!(grade(&q, &g, None).rgba[3], 255, "red stays");
+    }
+    #[test]
+    fn more_colours_out_and_some_kept() {
+        // (1.20) a cream-to-lilac background (two colours out) round a white-striped apple (white kept)
+        let (cream, lilac, white) = (solid([236, 230, 214, 255]), solid([212, 200, 226, 255]), solid([250, 250, 250, 255]));
+        let rgb = |r: f64, g: f64, b: f64| [r / 255.0, g / 255.0, b / 255.0];
+        let g = Grade { key: Some((rgb(236.0, 230.0, 214.0), 0.03, 0.02, 0.0)), key_luma: 1.0, ..plain() };
+        assert_eq!(grade(&cream, &g, None).rgba[3], 0);
+        assert_eq!(grade(&lilac, &g, None).rgba[3], 255, "one colour: the lilac stays");
+        let g2 = Grade { key_more: vec![rgb(212.0, 200.0, 226.0)], ..g };
+        assert_eq!(grade(&lilac, &g2, None).rgba[3], 0, "+: the lilac goes too");
+        let wide = Grade { key: Some((rgb(236.0, 230.0, 214.0), 0.12, 0.02, 0.0)), key_luma: 0.0, ..plain() };
+        assert_eq!(grade(&white, &wide, None).rgba[3], 0, "a wide key takes the white too");
+        let kept = Grade { key_keep: vec![rgb(250.0, 250.0, 250.0)], key_luma: 1.0, key: Some((rgb(236.0, 230.0, 214.0), 0.04, 0.02, 0.0)), ..plain() };
+        assert_eq!(grade(&white, &kept, None).rgba[3], 255, "−: the white is kept");
+        assert_eq!(grade(&cream, &kept, None).rgba[3], 0, "and the cream still goes");
     }
     fn identity(n: usize) -> Lut {
         let mut data = vec![0u8; n * n * n * 3];
@@ -228,7 +254,7 @@ mod bench {
         let p = Picture { w, h, rgba: (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect() };
         let g = Grade { gw: w * 2 / 3, gh: h * 2 / 3, exposure: 0.2, contrast: 0.2, saturation: 0.0, vibrance: 0.0, temperature: 0.0, tint: 0.0, highlights: 0.0, shadows: 0.0,
             in_black: 0.0, in_white: 1.0, gamma_v: 1.0, out_black: 0.0, out_white: 1.0, brightness: 0.0, sharpen: 0.0, vignette: 0.0, bw: 0.0, aberr: 0.0,
-            key: None, m_mul: [1.0; 3], m_add: [0.0; 3], lift: [0.0; 3], gam: [1.0; 3], gain: [1.0; 3], lut: None, matte: None };
+            key: None, key_more: vec![], key_keep: vec![], key_luma: 0.0, m_mul: [1.0; 3], m_add: [0.0; 3], lift: [0.0; 3], gam: [1.0; 3], gain: [1.0; 3], lut: None, matte: None };
         let t = std::time::Instant::now();
         for _ in 0..3 { std::hint::black_box(grade(&p, &g, None)); }
         eprintln!("grade: {:?} per frame", t.elapsed() / 3);

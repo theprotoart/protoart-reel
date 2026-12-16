@@ -169,6 +169,12 @@ test('Validate: AI jobs are clamped and need a PNG start image', () => {
 
 test('Validate: recording tracks only allow known roles and formats', () => {
   assert.throws(() => validate.recTracks([{ role: 'keylogger', format: 'mp4' }]));
+  // (1.21) a second window, recorded beside the first: a video file only
+  assert.deepStrictEqual(validate.recTracks([{ role: 'screen', format: 'mp4' }, { role: 'screen2', format: 'mp4' }]), [{ role: 'screen', format: 'mp4' }, { role: 'screen2', format: 'mp4' }]);
+  assert.throws(() => validate.recTracks([{ role: 'screen2', format: 'wav', sampleRate: 48000, channels: 2 }]));
+  // (1.23) the second window of a two-window take by macOS's recorder too (without the pointer); a mic never
+  assert.deepStrictEqual(validate.recTracks([{ role: 'screen2', format: 'native', fps: 30, codec: 'h264', max: [1920, 1080], cursor: false }]), [{ role: 'screen2', format: 'native', fps: 30, codec: 'h264', max: [1920, 1080], cursor: false }]);
+  assert.throws(() => validate.recTracks([{ role: 'mic', format: 'native', fps: 30, codec: 'h264', max: [1920, 1080] }]));
   assert.throws(() => validate.recTracks([{ role: 'mic', format: 'wav', sampleRate: 1, channels: 2 }]));
   assert.deepStrictEqual(validate.recTracks([{ role: 'screen', format: 'mp4', extra: 1 }]), [{ role: 'screen', format: 'mp4' }]);
 });

@@ -1,6 +1,10 @@
 // Inspector: properties of the selected clip (or the project when nothing is selected).
 // When a zoom & pan action is selected, position/scale/crop edits change that action's target.
+let versusMod = null; // (1.21) versus.js, once loaded
+import { hypeRow } from './hype.js';
+import { KITS } from './lib/stylekit.js';
 import { el, section, slider, selectRow, colorRow, checkRow, toast, promptText } from './ui.js';
+import { finishList } from './calm.js';
 import { newCalloutClip, DEFAULT_PROPS, CALLOUT_DEFAULTS, TEXT_DEFAULTS, CURSOR_DEFAULTS } from './model.js';
 import { retimeSection } from './retimeui.js';
 import { applyCut, OVERLAP_CUTS, clipEnd, mediaById, fmtTime, ANIMATABLE, propsAt, paramAt, setParam, putKey, removeKey, keysOf, hasKeys, anyKeys, clamp, KEY_EASES, LABELS, setSpeed, SPEED_MIN, SPEED_MAX } from './model.js';
@@ -15,6 +19,7 @@ import { filtersSection, matteSection, stabilizeSection } from './filters.js';
 import { MOTION_PRESETS, applyMotion, clearMotion } from './motion.js';
 import { hasDynZoom, getDynZoom, setDynZoomEase, swapDynZoom, removeDynZoom, DZ_EASES, setDynZoomTimes, addZoomBackOut, hasZoomBackOut, zoomMoves, shotOf } from './lib/dynzoom.js';
 import { ELEMENTS } from './lib/elements.js';
+import { spreadPicture } from './lib/versus.js';
 import { pref } from './prefs.js';
 import { lookOf, lookName, isFav, toggleFav, saveMyLook, revealPreset } from './fxlibrary.js';
 import { addPush, pushOf, pushAt, setPush, removePush, pushPrefs, savePush } from './lib/push.js';
@@ -103,7 +108,23 @@ export class Inspector {
       const cap = (doc.captions || []).find(x => x.id === app.selection.caption);
       if (cap) { captionPanel(app, this, cap); this.root.scrollTop = scroll; return; }
     }
-    if (!ids.length) this.project();
+    this.root.classList.toggle('none-selected', !ids.length && !app.selection.caption); // (the new layout leaves out the tab header then)
+    // (1.21) a piece of a versus video: its winners and names are one click away (changing them builds it again)
+    // (1.21) its rounds' winners right here, with swap and repair (versus.js loads the first time it's needed)
+    { const vc = ids.length === 1 && doc.clips.find(x => x.id === ids[0]);
+      if (vc?.versus) {
+        if (versusMod) { const p = versusMod.versusPanel(app, vc); if (p) this.root.append(p); }
+        else import('./versus.js').then(m => { versusMod = m; if (app.selection.clips[0] === vc.id) this.render(); });
+      }
+      // (1.22) a recording (or two) selected: its side of a versus video made from separate recordings
+      else if (ids.length && ids.length <= 4) {
+        const cs = ids.map(id => doc.clips.find(x => x.id === id)).filter(Boolean);
+        if (cs.some(x => x.type === 'media' && mediaById(doc, x.media)?.kind === 'video')) {
+          if (versusMod) { const p = versusMod.sidePanel(app, cs); if (p) this.root.append(p); }
+          else import('./versus.js').then(m => { versusMod = m; if (app.selection.clips.join() === ids.join()) this.render(); });
+        }
+      } }
+    if (!ids.length) { if (document.body.classList.contains('calm')) this.root.append(finishList(app)); this.project(); }
     else if (ids.length > 1 && (() => { // a picture selected with its own sound (a recording's screen and mic, a PIP and its audio): the picture's settings
       const cs = ids.map(id => doc.clips.find(x => x.id === id)).filter(Boolean);
       const snd = x => x.type === 'media' && (x.audioOnly || mediaById(doc, x.media)?.kind === 'audio');
@@ -121,12 +142,36 @@ export class Inspector {
       this.root.append(section(`${ids.length} clips selected`,
         el('p', { class: 'note', text: 'Drag any of them, or ⌥← ⌥→, to move them all together.' }),
         el('div', { class: 'btn-row' }, b('Group', 'group'), b('Ungroup', 'ungroup'), b('Lock / unlock', 'lock'), b('Paste style', 'paste-style'), b('Paste properties', 'paste-properties'), b('Delete', 'delete'))));
+      // (1.12) the pictures, titles and graphics among them: one size, place, turn and opacity for all (dragging the box
+      // in the viewer moves and resizes them all together too)
+      const cs = ids.map(id => doc.clips.find(x => x.id === id)).filter(Boolean), t = app.player.time;
+      const pics = cs.filter(x => x.props && !x.locked && x.type !== 'nest' && x.type !== 'draw' && !(x.type === 'media' && (x.audioOnly || mediaById(doc, x.media)?.kind === 'audio')));
+      if (pics.length > 1) {
+        const first = pics.find(x => t >= x.start && t < x.start + x.duration) || pics[0], group = pics.filter(x => x !== first);
+        const P = (k, label, o) => this.ksl(first, 'props.' + k, label, { ...o, group });
+        const all = fn => this.edit(() => { for (const x of pics) fn(x); });
+        const media = pics.filter(x => x.type === 'media');
+        this.root.append(section(`Position & size (all ${pics.length})`,
+          el('p', { class: 'note', text: `Each slider sets all ${pics.length} to the same value (they show ${first.type === 'media' ? mediaById(doc, first.media)?.name || 'the first' : 'the first'}’s). Or drag the box in the viewer: they all grow, move and turn together.` }),
+          P('scale', 'Scale', { min: 0.05, max: 5, step: 0.01, fmt: v => (v * 100).toFixed(0) + '%' }),
+          P('x', 'X', { min: -0.5, max: 1.5, step: 0.001, fmt: v => (v * 100).toFixed(0) + '%' }),
+          P('y', 'Y', { min: -0.5, max: 1.5, step: 0.001, fmt: v => (v * 100).toFixed(0) + '%' }),
+          P('rotation', 'Rotation', { min: -180, max: 180, step: 0.5, fmt: v => v.toFixed(0) + '°' }),
+          P('opacity', 'Opacity', { min: 0, max: 1, step: 0.01, fmt: v => (v * 100).toFixed(0) + '%' }),
+          el('div', { class: 'btn-row' },
+            el('button', { class: 'tool', text: 'Fit the frame', title: 'All of them centred, at full size', onclick: () => all(x => { x.props.x = 0.5; x.props.y = 0.5; x.props.scale = 1; }) }),
+            el('button', { class: 'tool', text: 'Centre', onclick: () => all(x => { x.props.x = 0.5; x.props.y = 0.5; }) }),
+            el('button', { class: 'tool', text: 'Reset rotation', onclick: () => all(x => { x.props.rotation = 0; }) }),
+            media.length ? el('button', { class: 'tool', text: '↔ Flip', title: 'Mirror the selected pictures and videos side to side (⌥⌘F)', onclick: () => app.cmd('flip') }) : null)));
+      }
     }
     else {
       const c = doc.clips.find(x => x.id === ids[0]);
       if (!c) { this.project(); return; }
       this.clip(c);
     }
+    // (1.19) REMOVE BACKGROUND first, right under the clip's name (ScreenFlow keeps it that close)
+    { const br = this.root.querySelector(':scope > .bg-remove'), first = this.root.querySelector(':scope > .insp-section'); if (br && first && first !== br) first.after(br); }
     this.tabBar();
     this.root.scrollTop = scroll;
   }
@@ -258,7 +303,8 @@ export class Inspector {
       def: pathDefault(path),
       ...opts,
       onStart: () => app.beginChange(),
-      onInput: v => { setParam(c, path, local(), v, tol); app.changed({ light: true, keepInspector: true }); refresh(); },
+      // (1.12) opts.group: the other selected clips get the same value (each at the playhead, in its own time)
+      onInput: v => { setParam(c, path, local(), v, tol); for (const o of opts.group || []) setParam(o, path, clamp(app.player.time - o.start, 0, o.duration), v, tol); app.changed({ light: true, keepInspector: true }); refresh(); },
       onCommit: () => app.endChange({ keepInspector: true }),
     });
     const input = row.querySelector('input'), val = row.querySelector('.val'), fmt = opts.fmt || (v => v.toFixed(2));
@@ -322,10 +368,17 @@ export class Inspector {
         }),
         selectRow('Frame rate', doc.canvas.fps, [[24, '24 fps'], [25, '25 fps'], [30, '30 fps'], [50, '50 fps'], [60, '60 fps']], v => this.edit(() => { doc.canvas.fps = Number(v); })),
         colorRow('Background', doc.canvas.background, v => this.edit(() => { doc.canvas.background = v; })),
+        document.body.classList.contains('calm') ? null : hypeRow(app), // (1.23) the whole video's energy (the new layout has it at the top of Next steps)
+        projStyleRow(app), // (1.23) the project's style (the arcade's pick): titles, text and graphics in its look
+        // (1.22) the versus graphics' look, all at once (an old project too)
+        (() => { if (!doc.clips.some(c => c.type === 'element' && /^(cmpVs|vsRound|vsScore|cmpTable|cmpWinner)$/.test(c.element?.kind || ''))) return null;
+          if (versusMod) return versusMod.lookRow(app);
+          import('./versus.js').then(m => { versusMod = m; if (!app.selection.clips.length) this.render(); }); return null; })(),
       ),
       (doc.captions || []).length ? captionStylePanel(app, this) : section('Captions', el('p', { class: 'note', text: 'Add captions at the playhead (⌃⌘C) or import an SRT / VTT file.' }), el('div', { class: 'btn-row' }, el('button', { class: 'tool', text: '+ Caption', onclick: () => app.cmd('add-caption') }), el('button', { class: 'tool', text: 'Import SRT / VTT', onclick: () => app.cmd('captions-import') }))),
       section('Markers', ...(doc.markers.length ? [el('div', { class: 'btn-row' },
           el('button', { class: 'tool del-all', text: `🗑 DELETE ALL ${doc.markers.length}`, title: 'Delete every marker (asks first; ⌘Z brings them back)', onclick: () => app.deleteMarkers('all') }),
+          doc.markers.some(m => m.claps || m.mark) ? el('button', { class: 'tool', text: `✂ Splice at clap / mark markers (${doc.markers.filter(m => m.claps || m.mark).length})`, title: 'Splice every clip under the ◆ Mark and ✂ Clap markers you dropped while recording, so each piece is a clip of its own. ⌘Z takes it back.', onclick: () => app.spliceAtMarkers('marks') }) : null,
           doc.markers.some(m => m.claps || m.mark) ? el('button', { class: 'tool', text: `Delete clap / mark markers (${doc.markers.filter(m => m.claps || m.mark).length})`, title: 'Only the ✂ Clap and ◆ Mark markers (your takes go with them)', onclick: () => app.deleteMarkers('takes') }) : null)] : []),
         ...(doc.markers.length ? doc.markers.map(m => el('div', { class: 'row marker-row' },
         el('button', { class: 'mini', text: fmtTime(m.t), onclick: () => app.seek(m.t) }),
@@ -336,6 +389,16 @@ export class Inspector {
 
   clip(c) {
     const app = this.app, doc = this.doc;
+    // (1.16) a nested clip: its name, what's in it, and the way back to its clips
+    if (c.type === 'nest') {
+      const n = c.nest?.clips?.length || 0, tr = c.nest?.tracks?.length || 0;
+      this.root.append(section('▣ Nested clip',
+        el('p', { class: 'note', text: `${fmtTime(c.start)} → ${fmtTime(c.start + c.duration)} · ${c.duration.toFixed(2)} s · ${n} clip${n === 1 ? '' : 's'} on ${tr} track${tr === 1 ? '' : 's'} inside` }),
+        el('label', { class: 'row' }, el('span', { text: 'Name' }), el('input', { type: 'text', value: c.name || '', onchange: e => app.commit(() => { c.name = e.target.value.trim() || 'Nested clip'; }) })),
+        el('p', { class: 'note', text: 'Move, trim, split, delete or copy it like any clip: everything inside goes with it. To change what’s inside, break it apart, edit, then select the clips and nest them again.' }),
+        el('div', { class: 'row' }, el('button', { class: 'tool', text: '▣ BREAK APART (⌥⌘N)', onclick: () => app.cmd('unnest') }))));
+      return;
+    }
     const m = c.type === 'media' ? mediaById(doc, c.media) : null;
     const act = app.selection.action ? (c.actions || []).find(a => a.id === app.selection.action) : null;
     // what the sliders show: the action's target state, or the clip's base state
@@ -370,7 +433,9 @@ export class Inspector {
       this.root.append(motionSection(this, c));
       const pos = section(act ? 'Position (action target)' : 'Position & size');
 
-      const P = (k, label, o) => (act ? this.sl(label, () => getP(k), v => setP(k, v), o) : this.ksl(c, 'props.' + k, label, o));
+      const group = app.groupOthers(c);
+      const P = (k, label, o) => (act ? this.sl(label, () => getP(k), v => setP(k, v), o) : this.ksl(c, 'props.' + k, label, { ...o, group }));
+      if (group.length) pos.append(el('p', { class: 'note', text: `Changes all ${group.length + 1} selected clips (dragging the box in the viewer does too).` }));
       pos.append(
         P('x', 'X', { min: -0.5, max: 1.5, step: 0.001, fmt: v => (v * 100).toFixed(0) + '%' }),
         P('y', 'Y', { min: -0.5, max: 1.5, step: 0.001, fmt: v => (v * 100).toFixed(0) + '%' }),
@@ -382,7 +447,10 @@ export class Inspector {
         pos.append(el('div', { class: 'btn-row' }, ...[
           ['Full', { x: 0.5, y: 0.5, scale: 1 }], ['PiP ↘', { x: 0.85, y: 0.8, scale: 0.26 }], ['PiP ↙', { x: 0.15, y: 0.8, scale: 0.26 }],
           ['PiP ↗', { x: 0.85, y: 0.2, scale: 0.26 }], ['Left ½', { x: 0.25, y: 0.5, scale: 0.5 }], ['Right ½', { x: 0.75, y: 0.5, scale: 0.5 }], ['Inset 85%', { x: 0.5, y: 0.5, scale: 0.85 }],
-        ].map(([label, p]) => el('button', { class: 'tool', text: label, onclick: () => this.edit(() => { for (const [k, v] of Object.entries(p)) setP(k, v); if (label.startsWith('PiP') && !act) { c.props.radius = Math.max(c.props.radius || 0, 24); c.props.shadow = Math.max(c.props.shadow || 0, 30); } }) }))));
+        ].map(([label, p]) => el('button', { class: 'tool', text: label, onclick: () => this.edit(() => { for (const [k, v] of Object.entries(p)) { setP(k, v); for (const o of group) if (o.type === 'media') o.props[k] = v; } if (label.startsWith('PiP') && !act) for (const o of [c, ...group.filter(o => o.type === 'media')]) { o.props.radius = Math.max(o.props.radius || 0, 24); o.props.shadow = Math.max(o.props.shadow || 0, 30); } }) }))));
+        // (1.12) Flip: mirrored side to side
+        if (!act && m && ['video', 'image'].includes(m.kind)) pos.append(el('div', { class: 'btn-row' },
+          el('button', { class: 'tool' + (c.flipX ? ' on' : ''), text: c.flipX ? '↔ Flipped (press to undo)' : '↔ Flip side to side', title: 'Mirrors the picture side to side, so a person or character faces the other way (⌥⌘F)', onclick: () => { if (!app.selection.clips.includes(c.id)) app.select([c.id]); app.cmd('flip'); } })));
         // device frames: the picture inside a browser, a Mac window, a phone or a laptop
         {
           const fr = c.frame || { type: 'none' };
@@ -399,7 +467,7 @@ export class Inspector {
         }
         const crop = section('Crop');
         ['Left', 'Top', 'Right', 'Bottom'].forEach((name, i) => crop.append(this.sl(name, () => getP('crop')[i], v => { const cr = [...getP('crop')]; cr[i] = v; setP('crop', cr); }, { min: 0, max: 0.45, step: 0.001, fmt: v => (v * 100).toFixed(0) + '%' })));
-        this.root.append(pos, crop, levelsSection(this, c), filtersSection(app, this, c), ...(m && m.kind === 'video' ? [stabilizeSection(app, this, c, m), matteSection(app, this, c, m)] : []),
+        this.root.append(pos, ...(m && (m.kind === 'video' || m.kind === 'image') ? [matteSection(app, this, c, m)] : []), crop, levelsSection(this, c), filtersSection(app, this, c), ...(m && m.kind === 'video' ? [stabilizeSection(app, this, c, m)] : []),
           section('Style',
             this.sl('Corners', () => c.props.radius || 0, v => { c.props.radius = v; }, { min: 0, max: 300, step: 1, fmt: v => v.toFixed(0) }),
             this.sl('Shadow', () => c.props.shadow || 0, v => { c.props.shadow = v; }, { min: 0, max: 120, step: 1, fmt: v => v.toFixed(0) }),
@@ -759,16 +827,76 @@ function motionSection(insp, c) {
   return sec;
 }
 
+/**
+ * (1.21) An animation's own words and colours (the ones it was made with). Typing changes them at once in the panel;
+ * a moment after you stop, it's drawn again with them (Updating… while it is).
+ */
+function animRows(insp, c) {
+  const e = c.element, app = insp.app, rows = [];
+  let timer = null;
+  const later = () => { clearTimeout(timer); timer = setTimeout(() => app.redrawAnimation(c.id), 700); };
+  for (const [k, f] of Object.entries(e.fields || {})) {
+    const set = v => { c.element = { ...c.element, fields: { ...c.element.fields, [k]: { ...f, value: v } } }; };
+    if (f.type === 'color') rows.push(colorRow(f.label, f.value, v => { set(v); app.changed({ light: true, keepInspector: true }); clearTimeout(timer); app.redrawAnimation(c.id); }));
+    else {
+      const i = el('input', { type: 'text', value: f.value, maxlength: 300 });
+      i.addEventListener('input', () => { set(i.value); later(); });
+      rows.push(el('div', { class: 'row' }, el('label', { text: f.label }), i));
+    }
+  }
+  if (app._animBusy === c.id) rows.push(el('p', { class: 'note anim-busy', text: 'Updating the animation…' }));
+  else if (Object.keys(e.fields || {}).length) rows.push(el('p', { class: 'note', text: 'Change the words or the colour: the animation updates by itself.' }));
+  rows.push(checkRow('Loop it', !!e.loop, v => insp.edit(() => { c.element = { ...c.element, loop: v }; })));
+  return rows;
+}
+
+/**
+ * (1.23) A comparison table's rows, as rows: what, the left one's value, the right one's, and which is better (★).
+ * A versus video's results table is its rounds: who won each is picked in the Versus box at the top, so here it's
+ * shown, numbered as the ROUND titles are, with the way up there.
+ */
+function tableEditor(insp, c) {
+  const e = c.element;
+  const rows = String(e.text || '').split('\n').filter(r => r.trim()).map(r => { const p = r.split('|').map(x => x.trim()); return { what: p[0] || '', a: p[1] || '', b: p[2] || '' }; });
+  const names = [e.a || 'Left', e.b || 'Right'];
+  if (c.versus) {
+    const vc = versusMod?.versusOf?.(insp.app.doc, c);
+    const L = vc?.swap ? 'b' : 'a';
+    const nm = vc ? [vc[L]?.name, vc[L === 'a' ? 'b' : 'a']?.name] : names;
+    const said = r => (r.a.includes('✓') ? `${nm[0]} won` : r.b.includes('✓') ? `${nm[1]} won` : r.a === '=' ? 'A tie' : 'Not decided yet');
+    return el('div', { class: 'tbl-ed vs-tbl' },
+      el('p', { class: 'note', text: 'The results are your rounds, in order. To change who won one, pick it in the VERSUS VIDEO box at the top (or right-click its ⚔ section on the ruler).' }),
+      ...rows.map(r => el('div', { class: 'tbl-line' }, el('b', { text: r.what }), el('span', { class: 'tbl-said' + (said(r) === 'Not decided yet' ? ' dim' : ''), text: said(r) }))),
+      el('button', { class: 'tool', type: 'button', text: '↑ WHO WON EACH ROUND', onclick: () => { const p = document.querySelector('.vs-panel'); p?.scrollIntoView({ behavior: 'smooth', block: 'start' }); p?.classList.add('flash'); setTimeout(() => p?.classList.remove('flash'), 900); } }));
+  }
+  const write = list => insp.edit(() => { c.element = { ...c.element, text: list.map(r => `${r.what.replace(/[|\n]/g, ' ')} | ${r.a} | ${r.b}`).join('\n') }; });
+  const star = v => /\*\s*$/.test(v), bare = v => v.replace(/\s*\*\s*$/, '');
+  const field = (r, key, ph) => { const i = el('input', { type: 'text', value: key === 'what' ? r.what : bare(r[key]), placeholder: ph });
+    i.addEventListener('change', () => { r[key] = key === 'what' ? i.value : i.value + (star(r[key]) ? '*' : ''); write(rows); }); return i; };
+  const better = (r, i) => el('div', { class: 'seg tbl-best', title: 'Which one is better on this row (it lights up)' }, ...[['a', names[0]], ['b', names[1]], ['', 'Neither']].map(([k, label]) =>
+    el('button', { type: 'button', class: (k ? star(r[k]) : !star(r.a) && !star(r.b)) ? 'on' : '', text: label.length > 10 ? label.slice(0, 9) + '…' : label,
+      onclick: () => { r.a = bare(r.a) + (k === 'a' ? '*' : ''); r.b = bare(r.b) + (k === 'b' ? '*' : ''); write(rows); } })));
+  return el('div', { class: 'tbl-ed' },
+    el('label', { class: 'tbl-head', text: 'Rows' }),
+    ...rows.map((r, i) => el('div', { class: 'tbl-row' },
+      el('div', { class: 'tbl-cells' }, field(r, 'what', 'What (e.g. Speed)'), field(r, 'a', names[0]), field(r, 'b', names[1]),
+        el('button', { class: 'mini', type: 'button', text: '×', title: 'Take this row out', onclick: () => write(rows.filter(x => x !== r)) })),
+      el('div', { class: 'tbl-best-row' }, el('small', { text: 'Better:' }), better(r, i)))),
+    el('p', { class: 'note', text: 'Type yes or no for a ✓ or ✗.' }),
+    rows.length < 8 ? el('button', { class: 'tool', type: 'button', text: '＋ ADD A ROW', onclick: () => write([...rows, { what: 'New row', a: '', b: '' }]) }) : null);
+}
+
 /** An element's look: which element, its words and colours, and how long it stays. */
 function elementPanel(insp, c) {
   const e = c.element, def = ELEMENTS[e.kind] || { defaults: {} }, d = { ...def.defaults, ...e };
   const groups = {};
-  for (const [k, x] of Object.entries(ELEMENTS)) (groups[x.group] ||= []).push([k, x.name]);
+  for (const [k, x] of Object.entries(ELEMENTS)) if (!x.hidden || k === e.kind) (groups[x.group] ||= []).push([k, x.name]);
   const kind = el('select', {}, ...Object.entries(groups).map(([g, list]) => el('optgroup', { label: g }, ...list.map(([k, n]) => el('option', { value: k, text: n, selected: k === e.kind })))));
   kind.addEventListener('change', () => insp.edit(() => { c.element = { kind: kind.value }; c.name = ELEMENTS[kind.value].name; }));
   const txt = (key, label) => {
-    const multi = key === 'text' && def.multiline; // a list: one item per line
-    const i = multi ? el('textarea', { class: 'big', rows: 5, value: d[key] ?? '', title: 'One item per line' }) : el('input', { type: 'text', value: d[key] ?? '', ...(key === 'text' && e.kind === 'counter' ? { placeholder: 'e.g. 2.84K, 1.2M, $1,500, 98%', title: 'Type the number as you want it to end: 2.84K, 1.2M, $1,500, 98%, +312… It counts up to it.' } : {}) });
+    // a list: one item per line (multiline: true is the text; a list of keys names each list box)
+    const multi = Array.isArray(def.multiline) ? def.multiline.includes(key) : key === 'text' && def.multiline;
+    const i = multi ? el('textarea', { class: 'big', rows: 5, value: d[key] ?? '', title: def.lineHint || 'One item per line' }) : el('input', { type: 'text', value: d[key] ?? '', ...(key === 'text' && e.kind === 'counter' ? { placeholder: 'e.g. 2.84K, 1.2M, $1,500, 98%', title: 'Type the number as you want it to end: 2.84K, 1.2M, $1,500, 98%, +312… It counts up to it.' } : {}) });
     // live: the picture follows each key you type (one undo step for the whole edit)
     let typing = false;
     i.addEventListener('input', () => {
@@ -783,15 +911,24 @@ function elementPanel(insp, c) {
   const usesText = 'text' in def.defaults && def.defaults.text !== '', usesSub = 'sub' in def.defaults && def.defaults.sub !== '';
   // picture slots (an end screen's boxes): your own thumbnail in each, with its own caption
   const app = insp.app;
-  const setSlot = (key, id) => insp.edit(() => { c.element = { ...c.element, [key]: id || '' }; });
+  // (1.22) a versus graphic's picture (and its fit and size) goes to every versus graphic showing that side
+  const spread = (d, key) => { const n = spreadPicture(d || app.doc, c, key); if (n && e.kind !== 'cmpTable') toast(`Also put in ${n} other versus graphic${n === 1 ? '' : 's'} in this project.`, 3500); };
+  const setSlot = (key, id) => insp.edit(d => { c.element = { ...c.element, [key]: id || '' }; if (id) spread(d, key); });
   const slotRow = sl => {
     const m = e[sl.key] && mediaById(app.doc, e[sl.key]);
-    const thumb = el('div', { class: 'slot-thumb' + (m ? ' has' : ''), title: 'Drag a picture here from MEDIA, or click CHOOSE' }, m ? null : el('span', { text: 'drop a picture' }));
+    const thumb = el('div', { class: 'slot-thumb' + (m ? ' has' : ''), title: 'Drag a picture here from Finder or MEDIA, or click CHOOSE' }, m ? null : el('span', { text: 'drop a picture here (from Finder or MEDIA)' }));
     if (m) thumb.style.backgroundImage = `url("app://reel/m/${app.token}/${encodeURIComponent(m.file)}")`;
-    thumb.addEventListener('dragover', ev => { if ([...ev.dataTransfer.types].includes('application/x-reel-media')) { ev.preventDefault(); thumb.classList.add('drop'); } });
+    // a picture from MEDIA, or (1.21) straight from Finder: it's brought into the project first
+    const wanted = ev => { const ty = [...ev.dataTransfer.types]; return ty.includes('application/x-reel-media') || ty.includes('Files'); };
+    thumb.addEventListener('dragover', ev => { if (wanted(ev)) { ev.preventDefault(); ev.stopPropagation(); ev.dataTransfer.dropEffect = 'copy'; thumb.classList.add('drop'); } });
     thumb.addEventListener('dragleave', () => thumb.classList.remove('drop'));
     thumb.addEventListener('drop', ev => {
       ev.preventDefault(); thumb.classList.remove('drop');
+      if (![...ev.dataTransfer.types].includes('application/x-reel-media')) {
+        const paths = app.dropPaths(ev); // (read now: the drop's file list is emptied once this returns)
+        dropFromMac(app, paths, id => setSlot(sl.key, id));
+        return;
+      }
       const mm = mediaById(app.doc, ev.dataTransfer.getData('application/x-reel-media'));
       if (mm?.kind === 'image') setSlot(sl.key, mm.id);
       else import('./ui.js').then(({ toast }) => toast('That isn’t a picture. For a video, put the playhead on a good frame and use File › Save Frame…, then drop that picture here.', 6000));
@@ -814,18 +951,32 @@ function elementPanel(insp, c) {
       ]);
     } });
     const clear = m ? el('button', { class: 'tool', text: 'CLEAR', onclick: () => setSlot(sl.key, '') }) : null;
+    // (1.21) how the picture sits in its box: Auto (a logo or icon whole, a photo filling it), Whole, Fill; and its size
+    const fk = sl.key + 'Fit', zk = sl.key + 'Zoom', fit = e[fk] || 'auto';
+    const fitRow = m ? el('div', { class: 'row slot-fit' }, el('label', { text: 'Fit' }), el('div', { class: 'seg' }, ...[['auto', 'Auto', 'Logos and icons whole, photos filling the box'], ['fit', 'Whole', 'All of the picture, with room round it'], ['fill', 'Fill', 'Fills the box (the edges may be cut)']].map(([v, label, title]) =>
+      el('button', { type: 'button', class: fit === v ? 'on' : '', text: label, title, 'data-fit': v, onclick: () => insp.edit(d => { c.element = { ...c.element, [fk]: v }; spreadPicture(d || app.doc, c, sl.key); }) })))) : null;
+    const sizeRow = m ? insp.sl('Size', () => Number(c.element[zk]) || 1, v => { c.element = { ...c.element, [zk]: v }; spreadPicture(app.doc, c, sl.key); }, { min: 0.3, max: 2.5, step: 0.05, fmt: v => Math.round(v * 100) + '%' }) : null;
     return el('div', { class: 'slot-row' },
       el('label', { text: sl.label }),
-      el('div', { class: 'slot-body' }, thumb, el('div', { class: 'btn-row' }, choose, clear)),
-      txt(sl.cap, 'Caption'));
+      el('div', { class: 'slot-body' }, thumb, el('div', { class: 'btn-row' }, choose, clear,
+        // (1.22) a versus graphic's picture: into every other versus graphic showing that side (dropping one does it too)
+        m && /^(cmpVs|vsScore|cmpWinner)$/.test(e.kind) ? el('button', { class: 'tool', text: 'USE EVERYWHERE', title: 'Put this picture in every versus graphic in the project that shows this side', onclick: () => insp.edit(d => spread(d, sl.key)) }) : null)),
+      fitRow, sizeRow,
+      sl.cap ? txt(sl.cap, sl.capLabel || 'Caption') : null);
   };
   return section('Element',
-    el('div', { class: 'row' }, el('label', { text: 'Element' }), kind),
-    usesText ? txt('text', e.kind === 'counter' ? 'Count to' : 'Text') : null,
-    usesSub ? txt('sub', def.slots ? 'Box text (no picture)' : 'Second line') : null,
+    e.kind === 'htmlAnim' ? null : el('div', { class: 'row' }, el('label', { text: 'Element' }), kind),
+    // (1.21) an imported animation: what it is, and whether it plays round again
+    ...(e.kind === 'htmlAnim' ? animRows(insp, c) : []),
+    // (1.21) a graphic can name its own words (the comparison pack: "Title", "Pros", "Left name"…)
+    ...(def.fields || []).filter(f => !(e.kind === 'vsScore' && Array.isArray(e.steps) && e.steps.length && (f.key === 'sa' || f.key === 'sb')))
+      .filter(f => !(e.kind === 'cmpTable' && (f.key === 'text' || (c.versus && (f.key === 'a' || f.key === 'b'))))).map(f => txt(f.key, f.label)), // (1.23: a table's rows in their own editor)
+    e.kind === 'cmpTable' ? tableEditor(insp, c) : null, // (a versus scoreboard's score comes from its rounds: set above)
+    !def.fields && usesText ? txt('text', e.kind === 'counter' ? 'Count to' : 'Text') : null,
+    !def.fields && usesSub ? txt('sub', def.slots ? 'Box text (no picture)' : 'Second line') : null,
     ...(def.slots || []).map(slotRow),
-    colorRow('Colour', d.color, v => insp.edit(() => { c.element = { ...c.element, color: v }; })),
-    colorRow('Accent', d.accent, v => insp.edit(() => { c.element = { ...c.element, accent: v }; })),
+    e.kind === 'htmlAnim' ? null : colorRow('Colour', d.color, v => insp.edit(() => { c.element = { ...c.element, color: v }; })),
+    e.kind === 'htmlAnim' ? null : colorRow('Accent', d.accent, v => insp.edit(() => { c.element = { ...c.element, accent: v }; })),
     insp.sl('Length', () => c.duration, v => { c.duration = v; }, { min: 0.5, max: 20, step: 0.1, fmt: v => v.toFixed(1) + ' s' }));
 }
 
@@ -846,7 +997,7 @@ function pushSection(app, ins, c, m) {
     // toward the pointer at the playhead, when there's one to follow
     let aim = null;
     const data = m?.cursor && app.player.cursors?.get?.(m.id);
-    if (data && kind !== 'out') { const q = cursorAt(data, m.cursorOffset || 0, (c.in || 0) + local * (c.speed || 1), 0.3); if (q && q.x >= 0 && q.x <= 1 && q.y >= 0 && q.y <= 1) aim = { fx: q.x, fy: q.y }; }
+    if (data && kind !== 'out') { const q = cursorAt(data, m.cursorOffset || 0, (c.in || 0) + local * (c.speed || 1), 0.3, m.cursorWin); if (q && q.x >= 0 && q.x <= 1 && q.y >= 0 && q.y <= 1) aim = { fx: q.x, fy: q.y }; }
     const ff = m ? frameFraction(app.doc.canvas, m, c.props.crop || [0, 0, 0, 0]) : { fw: 1, fh: 1 };
     let id = null;
     app.commit(() => { id = addPush(c, local, { kind, aim, ...ff, ...v }); });
@@ -976,4 +1127,34 @@ function calloutStarts(app, c, m) {
     el('div', { class: 'co-starts' }, ...CALLOUT_STARTS.map(st => el('button', { class: 'co-start', type: 'button', title: st[3], onclick: () => add(st) }, el('b', { text: st[1] }), el('span', { text: st[2] })))),
     over.length ? el('div', { class: 'action-list' }, ...over.map(x => el('div', { class: 'act-item', title: 'Select it', onclick: () => { app.select([x.id], null); app.seek(Math.max(x.start, Math.min(app.player.time, x.start + x.duration - 0.01))); } },
       el('span', { text: `${fmtTime(x.start).replace(/(\.\d)\d*$/, '$1')}  ${x.name || 'Callout'} · ${x.duration.toFixed(1)} s` })))) : null);
+}
+
+/** (1.21) A picture dropped from Finder onto a picture box: into the project (the media bin), then into the box. */
+async function dropFromMac(app, paths, put) {
+  const { toast } = await import('./ui.js');
+  const pic = /\.(png|jpe?g|gif|webp|heic|heif|tiff?|bmp|avif|svg)$/i;
+  const files = paths.filter(p => pic.test(p));
+  if (!files.length) { toast(paths.length ? 'That isn’t a picture. Drop a PNG, JPEG, HEIC or WebP here.' : 'macOS didn’t say where that file is. Click CHOOSE… › Add a picture from this Mac instead.', 6000); return; }
+  const had = new Set(app.doc.media.map(x => x.id));
+  try { await app.importDropped(files.slice(0, 1), { bin: true }); } catch (e) { toast(`Couldn’t bring that picture in: ${e.message}`, 6000); return; }
+  const nw = app.doc?.media.find(x => !had.has(x.id) && x.kind === 'image')
+    || app.doc?.media.find(x => x.kind === 'image' && !x.hidden && String(x.name || '').toLowerCase() === files[0].split('/').pop().replace(/\.[^.]+$/, '').toLowerCase());
+  if (nw) put(nw.id); else toast('Reel couldn’t read that picture. Try CHOOSE… › Add a picture from this Mac.', 6000);
+}
+
+/** (1.23) Project › Style: the look its titles, new text and versus graphics come in. None: each as made. */
+function projStyleRow(app) {
+  const cur = app.doc?.style || '';
+  const sel = el('select', { title: 'Titles, new text and versus graphics come in this style; anything else can still be added in any style' },
+    el('option', { value: '', text: 'None (each as made)' }), ...Object.entries(KITS).map(([k, v]) => el('option', { value: k, text: v.name })));
+  sel.value = cur;
+  sel.addEventListener('change', async () => {
+    const v = sel.value || undefined;
+    let n = 0;
+    const vs = (app.doc.versusList || []).length || app.doc.versus;
+    const { restyleDoc } = vs && v ? await import('./versus.js') : {};
+    app.commit(d => { d.style = v; if (restyleDoc) n = restyleDoc(d, KITS[v].look); });
+    toast(v ? `Style: ${KITS[v].name}. Titles (Add › Text › Titles) and new text come in it${n ? `, and the versus graphics are in its ${KITS[v].look} look` : ''}. Anything can still be added in another style.` : 'No style: titles come as they were made.', 6000);
+  });
+  return el('div', { class: 'row' }, el('label', { text: 'Style' }), sel);
 }

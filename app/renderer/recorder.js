@@ -1,7 +1,7 @@
 // Recording: pick a screen or window, camera, microphone and computer audio; count down;
 // record each source to its own file (like ScreenFlow), then lay them out on the timeline.
 import { transcribeLater } from './vbbackground.js';
-import { el, $, modal, toast } from './ui.js';
+import { el, $, modal, panelWindow, toast } from './ui.js';
 import { audioDevices, fillSelect, permissionNote } from './devices.js';
 import { can, gate } from './capability.js';
 
@@ -32,7 +32,9 @@ export async function openRecorder(app) {
   if (!MediaRecorder.isTypeSupported('video/mp4')) { toast('This system can’t record MP4 video.'); return; }
   const perms = await api.permissions();
   const st = { source: null, camera: false, cameraId: '', mic: true, micId: '', system: true, sysMode: 'all', apps: [], countdown: 3, hide: true, fps: 30, max: '4k', clicks: true, keys: false, stopAfter: 0 };
-  try { Object.assign(st, JSON.parse(localStorage.getItem('rec-settings') || '{}'), { source: null }); } catch { /* defaults */ }
+  try { Object.assign(st, JSON.parse(localStorage.getItem('rec-settings') || '{}'), { source: null, source2: null }); } catch { /* defaults */ }
+  // (1.23) a project from the Versus story template: two windows, its rounds and names ready
+  { const p = app.doc?.plan; if (p?.versus && Array.isArray(p.parts) && p.parts.length) { st.two = true; st.vs = true; st.vsRounds = p.parts.join('\n'); } }
 
   let sources = [];
   const grid = el('div', { class: 'src-grid' }, el('div', { class: 'note', text: 'Looking for screens and windows…' }));
@@ -44,6 +46,36 @@ export async function openRecorder(app) {
   const camSel = el('select'), micSel = el('select');
   const camPrev = el('video', { muted: true, autoplay: true, playsInline: true, style: { width: '100%', borderRadius: '6px', background: '#000', aspectRatio: '16/9', display: st.camera ? 'block' : 'none', marginTop: '6px' } });
   const meter = el('div', { class: 'meter' }, el('i'));
+  // (1.21) two windows at once (a comparison): ① on the left, ② on the right, each its own track
+  const twoNote = el('p', { class: 'note rec-two-note', hidden: !st.two, text: 'Click two windows: ① goes on the left, ② on the right. Each is recorded to its own file and its own track, side by side in your edit.' });
+  // (1.21) …and a versus video: the rounds you'll compare, and each side's colour. Press MARK (⌥⇧⌘M) or clap three
+  // times as you move to the next round; when you stop, Reel asks who won each one and builds the video.
+  st.vsRounds ??= 'Speed\nQuality\nEase of use\nPrice'; st.vs ??= true; st.vsColA ??= '#2a7cff'; st.vsColB ??= '#ff8a1f';
+  const roundsIn = el('textarea', { class: 'vs-rounds', rows: 4, value: st.vsRounds, placeholder: 'One round per line, e.g. Speed', oninput: () => { st.vsRounds = roundsIn.value; } });
+  const colIn = key => el('input', { type: 'color', value: st[key], oninput: e => { st[key] = e.target.value; } });
+  const vsBox = el('div', { class: 'opt vs-setup', hidden: !st.two },
+    el('div', { class: 'row' }, el('label', { text: 'Make it a versus video' }), (() => { const i = el('input', { type: 'checkbox', class: 'switch', checked: !!st.vs }); i.addEventListener('change', () => { st.vs = i.checked; vsMore.hidden = !st.vs; }); return i; })()),
+    el('p', { class: 'note', text: 'Reel adds the A vs B intro, a title for each round, a scoreboard, a spotlight on the window you’re working in, the results and the winner.' }));
+  const vsMore = el('div', { class: 'vs-more', hidden: !st.vs },
+    el('div', { class: 'row' }, el('label', { text: 'Rounds' }), roundsIn),
+    el('div', { class: 'row' }, el('label', { text: 'Colours' }), el('span', { class: 'vs-cols' }, el('small', { text: '①' }), colIn('vsColA'), el('small', { text: '②' }), colIn('vsColB'))),
+    el('p', { class: 'note', text: 'Moving to the next round? Press MARK on the floating panel (⌥⇧⌘M) or clap three times. When you stop, you pick who won each round.' }));
+  vsBox.append(vsMore);
+  const markPicked = () => {
+    for (const card of grid.querySelectorAll('.src')) {
+      const n = card._src === st.source ? 1 : st.two && card._src === st.source2 ? 2 : 0;
+      card.classList.toggle('on', n > 0);
+      if (n && st.two) card.dataset.n = n === 1 ? '①' : '②'; else delete card.dataset.n;
+    }
+  };
+  const pick = s => {
+    if (!st.two) st.source = s;
+    else if (s === st.source) { st.source = st.source2; st.source2 = null; } // (clicking ① again: ② moves up)
+    else if (s === st.source2) st.source2 = null;
+    else if (!st.source) st.source = s;
+    else st.source2 = s;
+    markPicked();
+  };
   const sw = (key, label, onChange) => {
     const input = el('input', { type: 'checkbox', class: 'switch', checked: !!st[key] });
     input.addEventListener('change', () => { st[key] = input.checked; onChange && onChange(); });
@@ -130,7 +162,11 @@ export async function openRecorder(app) {
     sysNote.textContent = m === 'off' ? 'No computer sound.' : m === 'all' ? 'Everything your Mac plays, on one track.' : 'Only the apps you tick, each on its own track. Notifications and other apps stay out.';
     if (m === 'apps') fillApps();
   };
-  for (const [v, t] of [['off', 'Off'], ['all', 'All sound'], ...(perApp ? [['apps', 'Chosen apps']] : [])]) modeSeg.append(el('button', { 'data-v': v, text: t, onclick: () => setMode(v) }));
+  // (the sound the Mac plays: macOS 13 and on; one app's sound: 14.2 and on)
+  const macos = (await api.machineInfo().catch(() => ({})))?.macos || '';
+  const noSys = Number(macos.split('.')[0]) > 0 && Number(macos.split('.')[0]) < 13;
+  for (const [v, t] of [['off', 'Off'], ['all', 'All sound'], ...(perApp ? [['apps', 'Chosen apps']] : [])])
+    modeSeg.append(el('button', { 'data-v': v, text: t, disabled: noSys && v !== 'off', title: noSys && v !== 'off' ? 'Recording the sound your Mac plays needs macOS 13 (Ventura) or newer. Your microphone still records.' : '', onclick: () => setMode(v) }));
   const fillApps = async () => {
     appList.replaceChildren(el('p', { class: 'note', text: 'Looking for apps…' }));
     try {
@@ -146,12 +182,33 @@ export async function openRecorder(app) {
     } catch (e) { appList.replaceChildren(el('p', { class: 'note', text: e.message })); }
   };
   const sysBox = el('div', { class: 'opt' }, el('div', { class: 'row' }, el('label', { text: 'Computer audio' })), modeSeg, sysNote, appList);
-  setMode(st.sysMode === 'apps' && !perApp ? 'all' : st.sysMode || (st.system ? 'all' : 'off'));
+  setMode(noSys ? 'off' : st.sysMode === 'apps' && !perApp ? 'all' : st.sysMode || (st.system ? 'all' : 'off'));
+  if (noSys) sysNote.textContent = 'Recording the sound your Mac plays needs macOS 13 (Ventura) or newer. Your microphone still records.';
 
+  // (1.12) a name for this recording: its label on the timeline (empty: “Recording 6 · 10:16 PM”)
+  st.label = '';
+  const labelIn = el('input', { type: 'text', class: 'rec-label', maxlength: 60, placeholder: 'Label for this recording (optional), e.g. “Intro” or “Step 3: export”', title: 'Shown on the timeline over the recording: drag that label to move the whole take', oninput: () => { st.label = labelIn.value.trim().slice(0, 60); } });
+  labelIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); labelIn.ownerDocument.getElementById('rec-start')?.click(); } });
   const body = el('div', {},
     warn,
-    el('div', { class: 'engr', text: 'What to record', style: { marginBottom: '8px' } }),
+    el('div', { class: 'row rec-label-row' }, el('label', { text: 'Label' }), labelIn),
+    el('div', { class: 'rec-what' }, el('div', { class: 'engr', text: 'What to record' }),
+      (() => {
+        // one picture, or two windows side by side: a choice of two, big enough to see at once
+        const seg = el('div', { class: 'seg rec-count' });
+        const set = two => {
+          if (!!st.two !== two) { st.two = two; st.source2 = null; if (two) st.source = null; }
+          for (const b of seg.children) b.classList.toggle('on', (b.dataset.v === 'two') === !!st.two);
+          markPicked(); twoNote.hidden = !st.two; vsBox.hidden = !st.two;
+        };
+        seg.append(el('button', { type: 'button', 'data-v': 'one', text: 'One screen or window', onclick: () => set(false) }),
+          el('button', { type: 'button', 'data-v': 'two', text: '⧉  Two windows, side by side', onclick: () => set(true) }));
+        for (const b of seg.children) b.classList.toggle('on', (b.dataset.v === 'two') === !!st.two);
+        return seg;
+      })()),
+    twoNote,
     grid,
+    vsBox,
     el('div', { class: 'rec-opts' },
       el('div', { class: 'opt' }, sw('camera', 'Camera', async () => { if (st.camera) await api.askAccess('camera'); await fillDevices(); startPreviews(); }), el('div', { class: 'row' }, camSel), camPrev),
       el('div', { class: 'opt' }, sw('mic', 'Microphone', async () => { if (st.mic) await api.askAccess('microphone'); await fillDevices(); startPreviews(); }), el('div', { class: 'row' }, micSel), meter, perm,
@@ -178,13 +235,16 @@ export async function openRecorder(app) {
         })()),
     ),
   );
-  const dlg = modal('New recording', body, [
+  // (1.21) in a window of its own, like Settings: it moves anywhere on the screen, outside Reel's window too, and opens
+  // where you left it. Named “ProtoArt Reel · …” so it's never offered as a window to record.
+  const dlg = panelWindow('record', 'ProtoArt Reel · New recording', body, [
     { label: 'Cancel', onClick: c => c() },
     { label: 'Start recording', cls: 'hw amber', id: 'rec-start', onClick: async (c, btn) => {
       if (!st.source) { toast(sources.length ? 'Pick a screen or window first.' : 'Reel can’t see any screens yet: see the yellow note at the top of this window.', 6000); grid.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+      if (st.two && !st.source2) { toast('Click a second window to record beside the first (or switch off “Two windows”).', 6000); return; }
       btn.disabled = true;
       if (st.sysMode === 'apps' && !st.apps.length) { toast('Tick at least one app, or choose All sound.'); btn.disabled = false; return; }
-      localStorage.setItem('rec-settings', JSON.stringify({ ...st, source: null, lastSource: { kind: st.source.kind, name: st.source.name, displayId: st.source.displayId || '' } }));
+      localStorage.setItem('rec-settings', JSON.stringify({ ...st, label: undefined, source: null, source2: null, lastSource: { kind: st.source.kind, name: st.source.name, displayId: st.source.displayId || '' } }));
       stopPreviews();
       c();
       // a pause the Mac ended the screen capture in (it locked or slept): RESUME saves what was recorded and
@@ -200,7 +260,7 @@ export async function openRecorder(app) {
         if (next !== 'resume') break;
       }
     } },
-  ], { wide: true, onClose: () => { stopPreviews(); if (meterCtx) { meterCtx.close(); meterCtx = null; } } });
+  ], { width: 1120, height: 860, onClose: () => { stopPreviews(); if (meterCtx) { meterCtx.close(); meterCtx = null; } } });
   void dlg;
 
   // Screens first and on their own: a macOS permission prompt for the microphone or camera that nobody
@@ -241,12 +301,14 @@ export async function openRecorder(app) {
     const card = el('div', { class: 'src', title: s.name },
       s.thumbnail ? el('img', { src: s.thumbnail }) : el('img'),
       el('div', {}, s.icon ? el('img', { src: s.icon }) : null, s.kind === 'screen' ? `🖥 ${s.name}` : s.name));
-    card.addEventListener('click', () => { st.source = s; for (const x of grid.children) x.classList.remove('on'); card.classList.add('on'); });
+    card._src = s;
+    card.addEventListener('click', () => pick(s));
     grid.append(card);
-    if (wanted ? s === wanted : (!st.source && s.kind === 'screen')) { st.source = s; card.classList.add('on'); }
+    if (!st.two && (wanted ? s === wanted : (!st.source && s.kind === 'screen'))) st.source = s;
   }
   // no screen in the list (only windows): pick the first thing so START works
-  if (!st.source && grid.querySelector('.src')) { st.source = sources[0]; grid.querySelector('.src').classList.add('on'); }
+  if (!st.two && !st.source && sources.length) st.source = sources[0];
+  markPicked();
 }
 
 async function countdown(n) {
@@ -262,24 +324,51 @@ async function record(app, st, part = 1) {
   await api.selectSource(st.source.id, st.system);
   const streams = [];
   let ids = null, going = false;
+  // (1.12) the screen through macOS's own recorder (reel-capture) when that's chosen and this build has it; the
+  // microphone, camera, apps and pointer are recorded as always, beside it
+  // (1.23) two windows: both through macOS's recorder when this Mac has it (macOS 14 and up), each without the
+  // pointer, so it isn't in both pictures: Reel draws it on the window it's over. Otherwise the usual recorder.
+  const nativeOk = !!(await api.recNativeAvailable?.().catch(() => false));
+  const native = st.source2 ? nativeOk && st.native2 !== false : !!st.native && nativeOk;
+  let offEnded = null;
   let sizeWatch = 0, diskWatch = 0;
-  const stopAll = () => { clearInterval(sizeWatch); clearInterval(diskWatch); streams.forEach(s => s.getTracks().forEach(t => t.stop())); };
+  const stopAll = () => { clearInterval(sizeWatch); clearInterval(diskWatch); offEnded?.(); streams.forEach(s => s.getTracks().forEach(t => t.stop())); };
   try {
     // ---- capture streams
-    const screen = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: st.fps, max: st.fps }, cursor: st.pointerSeparate ? 'never' : 'always' }, audio: st.system });
-    streams.push(screen);
-    const vtrack = screen.getVideoTracks()[0];
-    if (!vtrack) throw new Error('No screen picture');
     const [mw, mh] = MAX[st.max] || MAX['4k'];
-    const s0 = vtrack.getSettings();
-    if (s0.width > mw || s0.height > mh) {
-      const k = Math.min(mw / s0.width, mh / s0.height);
-      await vtrack.applyConstraints({ width: Math.round(s0.width * k / 2) * 2, height: Math.round(s0.height * k / 2) * 2, frameRate: st.fps }).catch(() => {});
+    let screen = null, vtrack = null, pointerSeparate = !!st.pointerSeparate || (native && !!st.source2), sysTrack = null;
+    if (!native) {
+      // (two windows: both without the pointer, or it shows in both where they overlap; Reel draws it on the right one)
+      screen = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: st.fps, max: st.fps }, cursor: st.pointerSeparate || st.source2 ? 'never' : 'always' }, audio: st.system });
+      streams.push(screen);
+      vtrack = screen.getVideoTracks()[0];
+      if (!vtrack) throw new Error('No screen picture');
+      const s0 = vtrack.getSettings();
+      if (s0.width > mw || s0.height > mh) {
+        const k = Math.min(mw / s0.width, mh / s0.height);
+        await vtrack.applyConstraints({ width: Math.round(s0.width * k / 2) * 2, height: Math.round(s0.height * k / 2) * 2, frameRate: st.fps }).catch(() => {});
+      }
+      // keep the pointer out of the picture only if macOS really did (then Reel draws it, editable)
+      pointerSeparate = (!!st.pointerSeparate || !!st.source2) && vtrack.getSettings().cursor === 'never';
+      if ((st.pointerSeparate || st.source2) && !pointerSeparate) toast('This Mac records the pointer into the picture; pointer styles won’t be editable for this recording.', 6000);
+      sysTrack = screen.getAudioTracks()[0] || null;
     }
-    // keep the pointer out of the picture only if macOS really did (then Reel draws it, editable)
-    const pointerSeparate = !!st.pointerSeparate && vtrack.getSettings().cursor === 'never';
-    if (st.pointerSeparate && !pointerSeparate) toast('This Mac records the pointer into the picture; pointer styles won’t be editable for this recording.', 6000);
-    const sysTrack = screen.getAudioTracks()[0] || null;
+    // (1.21) the second window: asked for the same way, then the first chosen again (the pointer track follows it)
+    let screen2 = null, vtrack2 = null;
+    if (st.source2 && !native) {
+      await api.selectSource(st.source2.id, false);
+      try {
+        screen2 = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: st.fps, max: st.fps }, cursor: pointerSeparate ? 'never' : 'always' }, audio: false });
+      } finally { await api.selectSource(st.source.id, st.system); }
+      streams.push(screen2);
+      vtrack2 = screen2.getVideoTracks()[0];
+      if (!vtrack2) throw new Error('No picture from the second window');
+      const s2 = vtrack2.getSettings();
+      if (s2.width > mw || s2.height > mh) {
+        const k = Math.min(mw / s2.width, mh / s2.height);
+        await vtrack2.applyConstraints({ width: Math.round(s2.width * k / 2) * 2, height: Math.round(s2.height * k / 2) * 2, frameRate: st.fps }).catch(() => {});
+      }
+    }
     let cam = null, mic = null;
     if (st.camera) { cam = await navigator.mediaDevices.getUserMedia({ video: { deviceId: st.cameraId ? { exact: st.cameraId } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } }); streams.push(cam); }
     if (st.mic) { mic = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: st.micId ? { exact: st.micId } : undefined, channelCount: { ideal: 2 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); streams.push(mic); }
@@ -290,7 +379,9 @@ async function record(app, st, part = 1) {
     const sink = ctx.createGain(); sink.gain.value = 0; sink.connect(ctx.destination);
 
     // ---- files
-    const specs = [{ role: 'screen', format: 'mp4' }];
+    const specs = [native ? { role: 'screen', format: 'native', fps: Number(st.fps) || 30, codec: st.codec === 'hevc' ? 'hevc' : 'h264', max: [mw, mh], cursor: !pointerSeparate } : { role: 'screen', format: 'mp4' }];
+    if (screen2) specs.push({ role: 'screen2', format: 'mp4' });
+    else if (native && st.source2) specs.push({ role: 'screen2', format: 'native', fps: Number(st.fps) || 30, codec: st.codec === 'hevc' ? 'hevc' : 'h264', max: [mw, mh], cursor: false });
     if (cam) specs.push({ role: 'camera', format: 'mp4' });
     // an interface like a Scarlett Solo is one stereo device: input 1 (the mic) on the left, input 2 on the
     // right. Recording just the chosen input as mono keeps a mic from sounding one-sided.
@@ -298,18 +389,19 @@ async function record(app, st, part = 1) {
     const micIn = devCh < 2 ? 'stereo' : (st.micInput || 'auto');
     const micCh = !mic ? 0 : micIn === 'stereo' ? devCh : 1; // auto: input 1, mono (a voice)
     if (mic) specs.push({ role: 'mic', format: 'wav', sampleRate: RATE, channels: micCh });
-    if (sysTrack) specs.push({ role: 'system', format: 'wav', sampleRate: RATE, channels: 2 });
+    // the Mac's sound: from the browser's capture, or (macOS's recorder) from reel-capture into the same WAV
+    if (sysTrack || (native && st.system)) specs.push({ role: 'system', format: 'wav', sampleRate: RATE, channels: 2 });
 
     if (part > 1) toast(`Part ${part}: starting the screen capture again…`, 2500);
     await countdown(part > 1 ? 1 : (st.countdown || 3));
     if (st.hide) { await api.hideWindow(); await new Promise(r => setTimeout(r, 350)); }
     const apps = st.sysMode === 'apps' ? st.apps.map(k => ({ key: k, name: (st.appNames || {})[k] || k })) : [];
     const type = pickType();
-    const vs = vtrack.getSettings();
+    const vs = vtrack ? vtrack.getSettings() : {};
     // the captured window changing size mid-take can damage the screen picture (the take of 16 Nov at 4:41 PM came
     // out smeared): say so at once, while stopping and starting again costs only a moment
     let sizeWarned = false;
-    sizeWatch = setInterval(() => {
+    if (vtrack) sizeWatch = setInterval(() => {
       const now = vtrack.readyState === 'live' ? vtrack.getSettings() : null;
       if (!now || sizeWarned || (Math.abs((now.width || 0) - (vs.width || 0)) < 2 && Math.abs((now.height || 0) - (vs.height || 0)) < 2)) return;
       sizeWarned = true;
@@ -338,26 +430,55 @@ async function record(app, st, part = 1) {
         if (free < STOP) {
           stopped = true;
           say('recording stopped: the drive is full', `The drive Reel records to is nearly full (${gb(free)} GB left), so Reel stopped and saved the recording before it could be damaged. Free some space to record more.`);
-          endTake?.('stop');
+          log(`stopped: drive nearly full (${gb(free)} GB)`); endTake?.('stop');
         } else if (free < LOW && !told) {
           told = true;
           say('the drive is filling up', `Only ${gb(free)} GB free on the drive Reel records to${mins != null ? `: about ${Math.max(1, Math.round(mins))} more minute${Math.round(mins) === 1 ? '' : 's'} of recording` : ''}. Reel stops and saves by itself before it runs out.`);
         }
       }, 10000);
     }
-    vtrack.addEventListener('ended', () => {
+    const log = m => { try { api.recLog?.(m); } catch { /* fine */ } };
+    // (1.21) two windows: one of them going (closed, minimised, its app quit) no longer ends the take; the other
+    // carries on, and you're told. Both gone, or the only window: the take ends and is saved, as before.
+    let oneGone = ''; const armedAt = performance.now();
+    const windowEnded = which => () => {
+      log(`picture ended: ${which}${oneGone ? ` (after ${oneGone})` : ''} at ${((performance.now() - armedAt) / 1000).toFixed(1)} s`);
+      if (oneGone || !vtrack2) { screenEnded(); return; }
+      oneGone = which;
+      const nm = which === 'second' ? st.source2?.name : st.source?.name;
+      toast(`macOS stopped recording “${nm || `the ${which} window`}” (it was closed, minimised or moved to another Space). The other window is still recording; its half will freeze from here. STOP when you’re ready.`, 12000);
+    };
+    const screenEnded = () => {
+      if (screenLost) return;
       screenLost = true;
       if (paused) { toast('The Mac stopped the screen capture during the pause (it may have locked or slept). Everything recorded so far is safe. RESUME carries on in a new part, right after this one; STOP saves it.', 12000); return; }
       toast('The screen capture stopped, so the recording was ended and saved.', 8000);
       endTake?.('stop');
-    }, { once: true });
-    let tBegin = 0, starts = {};
+    };
+    if (vtrack) vtrack.addEventListener('ended', windowEnded('first'), { once: true });
+    if (vtrack2) vtrack2.addEventListener('ended', windowEnded('second'), { once: true });
+    else offEnded = api.onRecNativeEnded?.(screenEnded) || null;
+    let tBegin = 0, tTrack = 0, starts = {};
     // One take after another: RETAKE on the panel throws the current take away (its files are deleted) and starts
     // a fresh one with the same screen, camera and microphone, without going back to the editor.
     for (let take = 1; ; take++) {
-      ids = await api.recBegin(app.token, specs, apps, { clicks: !!st.clicks, keys: !!st.keys });
+      let begun;
+      try { begun = await api.recBegin(app.token, specs, apps, { clicks: !!st.clicks, keys: !!st.keys, ...(st.source2 ? { second: st.source2.id } : {}), plan: recPlanOf(app, st) }); }
+      catch (e) {
+        // macOS's recorder couldn't start (permission, a window gone…): the usual recorder takes over at once
+        if (!native || take > 1) throw e;
+        stopAll(); ctx.close().catch(() => {});
+        toast(`macOS’s own recorder couldn’t start (${String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}), so Reel is recording the usual way.`, 9000);
+        return record(app, { ...st, native: false, native2: false, countdown: 1 }, part);
+      }
       tBegin = performance.now();
+      const nat = begun.__native; delete begun.__native;
+      ids = begun;
       starts = {};
+      // macOS's recorder had its first frame a moment before answering; the pointer track began before it too
+      tTrack = nat ? tBegin - nat.cursorLeadMs : tBegin;
+      if (nat) { starts.screen = tBegin - nat.leadMs; if (ids.system != null) starts.system = starts.screen; }
+      if (nat?.leadMs2 != null) starts.screen2 = tBegin - nat.leadMs2; // (1.23: the second window, by macOS too)
       const done = [], nodes = [];
 
       // ---- video recorders
@@ -371,7 +492,8 @@ async function record(app, st, part = 1) {
         done.push(new Promise(res => { mr.onstop = () => chain.then(res); }));
         recorders.push(mr);
       };
-      addVideo('screen', screen, Math.min(45e6, Math.max(6e6, (vs.width || 1920) * (vs.height || 1080) * (st.fps || 30) * 0.14)));
+      if (!native) addVideo('screen', screen, Math.min(45e6, Math.max(6e6, (vs.width || 1920) * (vs.height || 1080) * (st.fps || 30) * 0.14)));
+      if (screen2) { const v2 = vtrack2.getSettings(); addVideo('screen2', screen2, Math.min(45e6, Math.max(6e6, (v2.width || 1920) * (v2.height || 1080) * (st.fps || 30) * 0.14))); }
       if (cam) addVideo('camera', cam, 8e6);
 
       // ---- audio capture
@@ -423,10 +545,10 @@ async function record(app, st, part = 1) {
       paused = false;
       const reason = await new Promise(resolve => {
         endTake = resolve;
-        app.onStopRecording = () => resolve('stop');
+        app.onStopRecording = () => { log('stopped: STOP pressed'); resolve('stop'); };
         app.onDiscardRecording = () => { if (!busy) resolve('retake'); };
         // recording timer: counts recorded time, so a pause doesn't eat into it
-        const arm = () => { if (timerLeft > 0) { timerFrom = performance.now(); timer = setTimeout(() => resolve('stop'), timerLeft); } };
+        const arm = () => { if (timerLeft > 0) { timerFrom = performance.now(); timer = setTimeout(() => { log('stopped: the recording timer ran out'); resolve('stop'); }, timerLeft); } };
         arm();
         // PAUSE / RESUME (the floating panel, ⌥⇧⌘2 or the menu-bar icon): every recorder pauses in the same
         // instant, so the files simply leave the pause out and stay in sync. Nothing is captured while paused.
@@ -478,8 +600,14 @@ async function record(app, st, part = 1) {
     const res = await api.recEnd(Object.values(ids), offsets, carryOn && !!st.hide); // carrying on: the editor stays hidden
     toast('Recording saved.', 2500);
     // pointer track starts when the files are opened; the screen picture a moment later
-    const cursorOffset = ((starts.screen ?? first) - tBegin) / 1000;
-    app.addRecording(res, { cursorOffset, appLead: (first - tBegin) / 1000, source: st.source, pointerSeparate, keys: !!st.keys, marks: res.marks || [] });
+    const cursorOffset = ((starts.screen ?? first) - tTrack) / 1000, cursorOffset2 = ((starts.screen2 ?? first) - tTrack) / 1000;
+    const versus = !!(st.source2 && st.vs);
+    if (versus) app._versusNext = true; // (its own questions come next, not the takes panel)
+    const recId = app.addRecording(res, { cursorOffset, cursorOffset2, appLead: (first - tTrack) / 1000, source: st.source, names: st.source2 ? [st.source.name, st.source2.name] : null, pointerSeparate, keys: !!st.keys, marks: res.marks || [], label: st.label ? (part > 1 ? `${st.label} (part ${part})` : st.label) : '' });
+    if (!versus && recId && app.doc?.plan && (res.marks || []).length) partsFromMarks(app, recId, res.marks); // (1.23) a template's steps, one ⚔-free section each
+    if (st.source2 && !st.vs && recId) setTimeout(() => toast('Two windows recorded. To turn it into a versus video (rounds, scoreboard, winner): ⌘F › Versus video.', 8000), 2600);
+    if (versus && recId) import('./versus.js').then(v => v.openVersus(app, { recId, names: app.doc?.plan?.versus ? sidesOf2(app, st) : [st.source.name, st.source2.name], rounds: String(st.vsRounds || '').split('\n').map(x => x.trim()).filter(Boolean), colA: st.vsColA, colB: st.vsColB, winners: res.winners || [] }))
+      .catch(e => toast(`Couldn’t open the versus questions: ${e.message}`, 6000)).finally(() => { app._versusNext = false; });
     // its microphone written down word for word while you're not working, so FILLER WORDS on it is instant (1.11)
     { const files = new Set((res.media || []).filter(r => !r.error && r.role === 'mic').map(r => r.file)); if (files.size) transcribeLater(app, app.doc.media.filter(m => files.has(m.file)).map(m => m.id)); }
     // a take whose picture came out damaged: said at once, loudly, while it's easy to record again
@@ -493,7 +621,7 @@ async function record(app, st, part = 1) {
       // the recording had started: never throw it away. Save what there is; if even that fails, keep the files.
       try {
         const res = await api.recEnd(Object.values(ids), {});
-        if (res?.media?.some(r => !r.error)) { app.addRecording(res, { cursorOffset: 0, appLead: 0, marks: res.marks || [] }); toast(`The recording hit a problem (${e.message}), but everything recorded was saved.`, 9000); return; }
+        if (res?.media?.some(r => !r.error)) { app.addRecording(res, { cursorOffset: 0, appLead: 0, marks: res.marks || [], label: st.label || '' }); toast(`The recording hit a problem (${e.message}), but everything recorded was saved.`, 9000); return; }
       } catch { /* fall through: the files stay in the project's media folder */ }
       toast(`The recording hit a problem (${e.message}). The recorded files were kept in the project's media folder.`, 10000);
       return;
@@ -501,4 +629,41 @@ async function record(app, st, part = 1) {
     await api.recCancel(ids ? Object.values(ids) : []).catch(() => {});
     throw e;
   }
+}
+
+// (1.23) THE PLAN ON THE PANEL: what the floating panel shows while you record. A versus take: its rounds and the two
+// sides (who won each is picked there as you go). A project from a story template: its steps. MARK moves to the next.
+const shortName = n => String(n || '').replace(/\s+\d{1,2}:\d{2}(\s*[AP]M)?$/i, '').replace(/^GitHub - [^/]+\//, '').trim().slice(0, 24);
+/** The two sides' names: the ones you typed in the Versus story template, else the windows'. */
+function sidesOf2(app, st) {
+  const ps = app.doc?.plan?.versus ? app.doc.plan.sides || [] : [];
+  return [ps[0] && ps[0] !== 'Left' ? ps[0] : shortName(st.source?.name) || 'Left', ps[1] && ps[1] !== 'Right' ? ps[1] : shortName(st.source2?.name) || 'Right'];
+}
+export function recPlanOf(app, st) {
+  if (st.source2 && st.vs) {
+    const parts = String(st.vsRounds || '').split('\n').map(x => x.trim()).filter(Boolean);
+    return parts.length ? { title: 'Round', parts, versus: true, sides: sidesOf2(app, st) } : null;
+  }
+  const p = app.doc?.plan;
+  if (!p || !Array.isArray(p.parts) || !p.parts.length) return null;
+  // the steps not recorded yet (a second take carries on where the first stopped)
+  const done = (app.doc.labels || []).filter(l => l.plan || l.part).length;
+  const left = p.parts.slice(Math.min(done, p.parts.length - 1));
+  return { title: p.title || 'Part', parts: left, versus: false };
+}
+/** A template project's take: each part between your MARKs becomes a section on the ruler, named for its step. */
+export function __partsFromMarks(app, recId, marks) { return partsFromMarks(app, recId, marks); } // (for the tests)
+function partsFromMarks(app, recId, marks) {
+  const p = app.doc.plan, done = (app.doc.labels || []).filter(l => l.plan || l.part).length;
+  app.commit(d => {
+    const lab = (d.labels || []).find(l => l.recording === recId);
+    if (!lab) return;
+    const ts = [lab.t0, ...marks.map(ms => lab.t0 + ms / 1000).filter(t => t > lab.t0 + 0.5 && t < lab.t1 - 0.5), lab.t1];
+    const cols = ['#4fc2c6', '#ffb02a', '#62c554', '#c58cf0', '#f0705f', '#5b8def'];
+    for (let i = 0; i + 1 < ts.length; i++) {
+      const k = done + i;
+      d.labels.push({ id: 'lb' + Math.random().toString(36).slice(2, 10), t0: ts[i], t1: ts[i + 1], text: p.parts[k] || `${p.title || 'Part'} ${k + 1}`, color: cols[k % cols.length], plan: true });
+    }
+    d.labels = d.labels.filter(l => l !== lab).sort((a, b) => a.t0 - b.t0);
+  });
 }

@@ -7,6 +7,7 @@ const VERT = `#version 300 es
 in vec2 p; out vec2 uv;
 void main() { uv = vec2((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5); gl_Position = vec4(p, 0.0, 1.0); }`;
 
+const clamp01 = v => Math.min(1, Math.max(0, Number(v) || 0));
 const FRAG = `#version 300 es
 precision highp float;
 in vec2 uv; out vec4 o;
@@ -16,6 +17,8 @@ uniform float exposure, contrast, saturation, vibrance, temperature, tint, highl
 uniform float inBlack, inWhite, gammaV, outBlack, outWhite, brightness;
 uniform float sharpen, vignette, bw, lutAmount, lutSize, useMask, maskFeather, aberr;
 uniform vec3 key; uniform float keyOn, keyTol, keySoft, keySpill;
+// (1.20) like Photoshop's Color Range: more colours out (+), colours kept (−), how much brightness counts
+uniform vec3 keyMore[16]; uniform vec3 keyKeep[16]; uniform int nMore, nKeep; uniform float keyLuma;
 uniform vec3 mMul, mAdd, lift, gam, gain; // colour match; colour wheels (lift / gamma / gain)
 
 vec3 lutLookup(vec3 c) {
@@ -46,10 +49,14 @@ void main() {
   }
   if (keyOn > 0.5) {
     vec3 y = toYCbCr(c), k = toYCbCr(key);
-    float d = distance(y.yz, k.yz);
+    float d = keyLuma == 0.0 ? distance(y.yz, k.yz) : length(vec3((y.x - k.x) * keyLuma, y.yz - k.yz));
+    for (int i = 0; i < 16; i++) { if (i >= nMore) break; vec3 m = toYCbCr(keyMore[i]); d = min(d, length(vec3((y.x - m.x) * keyLuma, y.yz - m.yz))); }
     float alpha = smoothstep(keyTol, keyTol + max(0.001, keySoft), d);
+    float kept = 0.0;
+    for (int i = 0; i < 16; i++) { if (i >= nKeep) break; vec3 m = toYCbCr(keyKeep[i]); kept = max(kept, 1.0 - smoothstep(keyTol, keyTol + max(0.001, keySoft), length(vec3((y.x - m.x) * keyLuma, y.yz - m.yz)))); }
+    if (kept > 0.0) alpha = max(alpha, kept);
     // spill: pull the key colour out of edges
-    float spill = clamp(1.0 - d / max(0.001, keyTol * 2.5), 0.0, 1.0) * keySpill;
+    float spill = clamp(1.0 - d / max(0.001, keyTol * 2.5), 0.0, 1.0) * keySpill * (1.0 - kept);
     float lum = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(c, vec3(lum), spill);
     a *= alpha;
@@ -113,7 +120,8 @@ export function filterParams(filters = [], levels = null) {
         }
         break;
       }
-      case 'chroma': u.key = { color: f.color || '#00d000', tol: f.tolerance ?? 0.12, soft: f.softness ?? 0.08, spill: f.spill ?? 0.6 }; break;
+      case 'chroma': u.key = { color: f.color || '#00d000', tol: f.tolerance ?? 0.12, soft: f.softness ?? 0.08, spill: f.spill ?? 0.6,
+        more: (f.more || []).slice(0, 16), keep: (f.keep || []).slice(0, 16), luma: clamp01(f.luma || 0) }; break;
       default: break;
     }
   }
@@ -175,7 +183,7 @@ export class GlFx {
     const loc = gl.getAttribLocation(prog, 'p');
     gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    for (const n of ['inBlack', 'inWhite', 'gammaV', 'outBlack', 'outWhite', 'brightness', 'img', 'mask', 'lut', 'texel', 'exposure', 'contrast', 'saturation', 'vibrance', 'temperature', 'tint', 'highlights', 'shadows', 'sharpen', 'vignette', 'bw', 'lutAmount', 'lutSize', 'useMask', 'maskFeather', 'key', 'keyOn', 'keyTol', 'keySoft', 'keySpill', 'aberr', 'mMul', 'mAdd', 'lift', 'gam', 'gain']) this.u[n] = gl.getUniformLocation(prog, n);
+    for (const n of ['inBlack', 'inWhite', 'gammaV', 'outBlack', 'outWhite', 'brightness', 'img', 'mask', 'lut', 'texel', 'exposure', 'contrast', 'saturation', 'vibrance', 'temperature', 'tint', 'highlights', 'shadows', 'sharpen', 'vignette', 'bw', 'lutAmount', 'lutSize', 'useMask', 'maskFeather', 'keyMore', 'keyKeep', 'nMore', 'nKeep', 'keyLuma', 'key', 'keyOn', 'keyTol', 'keySoft', 'keySpill', 'aberr', 'mMul', 'mAdd', 'lift', 'gam', 'gain']) this.u[n] = gl.getUniformLocation(prog, n);
     this.tex = [0, 1, 2].map(i => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; });
     gl.uniform1i(this.u.img, 0); gl.uniform1i(this.u.mask, 1); gl.uniform1i(this.u.lut, 2);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -214,7 +222,13 @@ export class GlFx {
     gl.uniform3fv(this.u.lift, u.lift || [0, 0, 0]); gl.uniform3fv(this.u.gam, u.gam || [1, 1, 1]); gl.uniform3fv(this.u.gain, u.gain || [1, 1, 1]);
     f('lutAmount', u.lut && lut ? u.lutAmount : 0); f('lutSize', u.lut && lut ? lut.size : 0);
     f('useMask', mask ? 1 : 0); f('maskFeather', maskFeather);
-    if (u.key) { gl.uniform3f(this.u.key, ...hexRgb(u.key.color)); f('keyOn', 1); f('keyTol', u.key.tol); f('keySoft', u.key.soft); f('keySpill', u.key.spill); } else f('keyOn', 0);
+    if (u.key) {
+      gl.uniform3f(this.u.key, ...hexRgb(u.key.color)); f('keyOn', 1); f('keyTol', u.key.tol); f('keySoft', u.key.soft); f('keySpill', u.key.spill);
+      const more = u.key.more || [], keep = u.key.keep || [];
+      if (more.length) gl.uniform3fv(this.u.keyMore, more.flatMap(hexRgb));
+      if (keep.length) gl.uniform3fv(this.u.keyKeep, keep.flatMap(hexRgb));
+      gl.uniform1i(this.u.nMore, more.length); gl.uniform1i(this.u.nKeep, keep.length); f('keyLuma', u.key.luma || 0);
+    } else f('keyOn', 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     return this.canvas;
   }

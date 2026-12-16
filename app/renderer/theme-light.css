@@ -28,7 +28,7 @@ html[data-theme="light"] :is(.hw, .tool, .tbtn, .mini, .rec-btn) {
   box-shadow: 0 0 0 1px rgba(0,0,0,0.45), 0 2px 3px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.9), inset 0 -1px 0 rgba(0,0,0,0.15); }
 html[data-theme="light"] :is(.hw, .tool, .tbtn, .mini, .rec-btn):hover { background: linear-gradient(#ffffff, #d4d4cf); }
 html[data-theme="light"] .hw.amber { color: rgba(30,18,4,0.92); }
-html[data-theme="light"] .brand-plate { background: linear-gradient(#f4f4f1, #cfcfca); box-shadow: 0 0 0 1.5px rgba(0,0,0,0.35), 0 2px 4px rgba(0,0,0,0.2), inset 0 1px 0 #fff; }
+html[data-theme="light"] .brand-plate { background-image: var(--screws, none), linear-gradient(#f4f4f1, #cfcfca); box-shadow: 0 0 0 1.5px rgba(0,0,0,0.35), 0 2px 4px rgba(0,0,0,0.2), inset 0 1px 0 #fff; }
 html[data-theme="light"] .brand-plate .bn { color: #1f1d1a; text-shadow: 0 1px 0 #fff; }
 html[data-theme="light"] .brand-plate .bm { color: rgba(35,33,29,0.8); border-left-color: rgba(0,0,0,0.2); }
 
@@ -147,3 +147,11 @@ html[data-theme="light"] :is(.fx-slot .fx-n, .fx-slot .fx-more, .fx-slot.empty .
 html[data-theme="light"] .lib-item .lthumb { color: rgba(236,230,214,.85); } /* the ♪ on a sound's dark tile */
 html[data-theme="light"] .tl-head .role-tag.none { background: rgba(0,0,0,.62) !important; } /* the "+" stays light on a darker well */
 html[data-theme="light"] .lib-item .ldur { color: #6b4300; }
+/* (1.19) the search box's list */
+html[data-theme="light"] .cmd-pop { background: #ecece8; border-color: #b9b9b3; box-shadow: 0 12px 32px rgba(0,0,0,0.25); }
+html[data-theme="light"] .cmd-row { color: #222; }
+html[data-theme="light"] .cmd-row .cmd-where { color: rgba(0,0,0,0.5); }
+html[data-theme="light"] .cmd-row kbd { background: #d9d9d4; color: #333; }
+html[data-theme="light"] .cmd-row.sel { background: rgba(228,138,18,0.18); }
+html[data-theme="light"] .cmd-row.sel .cmd-name { color: #6b3d00; }
+html[data-theme="light"] .cmd-row.help { border-top-color: #c9c9c3; color: rgba(0,0,0,0.6); }

@@ -93,3 +93,18 @@ body.mic .vu { display: inline-flex; }
 .leds i:nth-child(n+9).on { background: #ff3b2f; box-shadow: 0 0 5px rgba(255,59,47,.9); }
 .vlbl { font: 700 8px/1 "Avenir Next Condensed", "Helvetica Neue", Arial, sans-serif; letter-spacing: .22em; color: #9b9284; }
 body.quiet .vlbl { color: #ff3b2f; text-shadow: 0 0 5px rgba(255,59,47,.8); animation: blink 1s steps(2, start) infinite; }
+
+/* (1.23) the part you're on (a template's step, a versus round), and who won it, picked as you go */
+body.has-plan .plate { height: 48px; }
+.plan { -webkit-app-region: drag; box-sizing: border-box; height: 40px; margin-top: 4px; display: flex; align-items: center; gap: 10px; padding: 0 12px;
+  border-radius: 7px; color: #e9e2d2; background: linear-gradient(#26231f, #141311); box-shadow: 0 0 0 1px #050505, inset 0 1px 0 rgba(255,240,220,.12); }
+.plan[hidden] { display: none; }
+.part { font: 700 13px "Avenir Next Condensed", "Helvetica Neue", Arial, sans-serif; letter-spacing: .12em; color: #ffb02a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 300px; }
+.ask { font-size: 12px; color: #a9a196; white-space: nowrap; }
+.picks { display: flex; gap: 5px; }
+.picks button { -webkit-app-region: no-drag; height: 26px; padding: 0 10px; border-radius: 4px; border: 0; cursor: pointer;
+  font: 700 11px "Avenir Next Condensed", "Helvetica Neue", Arial, sans-serif; letter-spacing: .1em; color: #efe6d4;
+  background: linear-gradient(#4a453f, #2a2723); box-shadow: 0 0 0 1px #070707, 0 2px 0 #0b0a09; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picks button.on { background: linear-gradient(#ffc24a, #d9860f); color: #1a1205; }
+.next { margin-left: auto; font-size: 11px; color: #7d766c; white-space: nowrap; }
+body:not(.vs) .ask, body:not(.vs) .picks { display: none; }

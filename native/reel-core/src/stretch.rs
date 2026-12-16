@@ -25,6 +25,16 @@ pub fn stretch(chans: &[Vec<f32>], speed: f64, win: &[f32], tol: i64) -> Vec<Vec
     warp(chans, &|o| (o as f64 * speed + 0.5).floor() as i64, out_len, win, tol) // Math.round(o * speed)
 }
 
+/// (1.18) lib/stretch.js `pitchShift`: the pitch moved by `semis` semitones, the length kept: stretched (pitch kept)
+/// by the pitch ratio, then read back at that ratio.
+pub fn pitch_shift(chans: &[Vec<f32>], semis: f64, win: &[f32], tol: i64) -> Vec<Vec<f32>> {
+    let r = 2f64.powf(semis / 12.0);
+    if !r.is_finite() || (r - 1.0).abs() < 1e-4 { return chans.to_vec(); }
+    let len = chans[0].len();
+    let longer = stretch(chans, 1.0 / r, win, tol);
+    longer.iter().map(|x| resample(x, r, len)).collect()
+}
+
 /// A time map (lib/retime.js `mapAt`): the source offset (seconds after In) played at clip time t. Points (t, s):
 /// a straight line between them; past either end the nearest segment carries on.
 pub fn map_at(pts: &[(f64, f64)], t: f64) -> f64 {
@@ -102,6 +112,8 @@ pub struct Stretched {
     pub l: Vec<f32>, pub r: Vec<f32>, pub ready: bool,
     /// a time map (Elastic Wave, a retime curve): its points (t, s), the clip's length, and whether it plays like tape
     pub map: Vec<(f64, f64)>, pub dur: f64, pub tape: bool,
+    /// (1.18) its pitch moved (semitones, 0: as it is), and, with no time map, whether its speed plays like tape
+    pub pitch: f64, pub tape_plain: bool,
 }
 
 #[cfg(test)]

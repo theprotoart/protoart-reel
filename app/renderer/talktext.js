@@ -3,10 +3,10 @@
 // in a mix of eye-catching looks, now and then with an emoji. Everything lands on two tracks of its own, made again
 // each time (so running it twice doesn't double up), as one ⌘Z.
 import { el, modal, toast } from './ui.js';
-import { newTextClip, newElementClip, addTrack, duration as docDuration } from './model.js';
+import { newTextClip, newElementClip, addTrack, duration as docDuration, fmtTime } from './model.js';
 import { TALK_MODES, TALK_LOOKS, TALK_AMOUNTS, planTalkingText } from './lib/talktext.js';
 import { TITLE_LOOKS } from './fxlibrary.js';
-import { timelineWords, trackSelect, LANGS, speechPrefs } from './transcript.js';
+import { timelineWords, trackSelect, LANGS, speechPrefs, spanOf } from './transcript.js';
 
 const PREF = 'reel.talktext';
 const load = () => { try { return { mode: 'both', look: 'green', amount: 'few', ...(JSON.parse(localStorage.getItem(PREF) || '{}') || {}) }; } catch { return { mode: 'both', look: 'green', amount: 'few' }; } };
@@ -21,8 +21,10 @@ const LINE_LOOKS = {
 const LINE_LOOK_IDS = { green: 'lookSpoken', yellow: 'lookSpokenYellow', box: 'lookSpokenBox', one: 'lookOneWord' };
 
 /** Puts the plan on the timeline: { lines, pops } from planTalkingText. Replaces what an earlier run put there. */
-export function placeTalkingText(doc, plan, { look = 'green', tall = false } = {}) {
-  doc.clips = doc.clips.filter(c => !c.autoTalk);
+export function placeTalkingText(doc, plan, { look = 'green', tall = false, span = null } = {}) {
+  // (1.20) span: only that part of the timeline is made again (the talking text elsewhere stays)
+  doc.clips = doc.clips.filter(c => !c.autoTalk || (span && (c.start + c.duration <= span[0] + 0.01 || c.start >= span[1] - 0.01)));
+  if (span) plan = { lines: plan.lines.filter(l => l.t < span[1] && l.t + l.dur > span[0]), pops: plan.pops.filter(l => l.t < span[1] && l.t >= span[0] - 0.01) };
   doc.tracks = doc.tracks.filter(t => !t.talkTrack || doc.clips.some(c => c.track === t.id));
   const made = { lines: 0, pops: 0, emoji: 0 };
   if (!plan.lines.length && !plan.pops.length) return made;
@@ -58,8 +60,10 @@ export function placeTalkingText(doc, plan, { look = 'green', tall = false } = {
   return made;
 }
 
-export async function openTalkingText(app) {
+export async function openTalkingText(app, { clipIds = null } = {}) {
   if (!app.doc) return;
+  const span = clipIds ? spanOf(app.doc, clipIds) : null;
+  if (clipIds && !span) return;
   const p = load(), sp = speechPrefs();
   const seg = (key, levels) => {
     const box = el('div', { class: 'seg ae-seg' });
@@ -71,12 +75,12 @@ export async function openTalkingText(app) {
   const status = el('p', { class: 'note', text: '' }), bar = el('div', { class: 'progress hidden' }, el('i'));
   const row = (label, ...kids) => el('div', { class: 'row' }, el('label', { text: label }), ...kids);
   let busy = false;
-  const dlg = modal('💬 Talking text', el('div', { class: 'newdoc tt-dlg' },
+  const dlg = modal(span ? `💬 Talking text for ${fmtTime(span[0])}–${fmtTime(span[1])}` : '💬 Talking text', el('div', { class: 'newdoc tt-dlg' },
     el('p', { class: 'note', text: 'Your words on screen as you say them, for videos where people hear you but don’t see you. Spoken words run along the bottom, each word lighting up as you say it; the key words (a question, a number, a tip, a “never”) pop up big in the middle, now and then with an emoji. Reel listens on this Mac.' }),
     row('Show', seg('mode', Object.fromEntries(Object.entries(TALK_MODES).filter(([k]) => k !== 'off')))),
     row('Spoken words', seg('look', TALK_LOOKS)),
     row('Key words', seg('amount', TALK_AMOUNTS)),
-    row('Language', lang), row('Listen to', track),
+    row('Language', lang), span ? el('p', { class: 'note', text: 'Just the clip you right-clicked (and the others selected with it): the talking text in the rest of the video stays as it is.' }) : row('Listen to', track),
     el('p', { class: 'note', text: 'They go on their own tracks at the top (Talking text…): every one is an ordinary title you can restyle, retime or delete. Run it again to make them fresh; ⌘Z takes them all off.' }),
     bar, status), [
     { label: 'Cancel', onClick: c => { if (!busy) c(); } },
@@ -84,11 +88,11 @@ export async function openTalkingText(app) {
     { label: 'Add talking text', cls: 'hw amber', onClick: async (c, btn) => {
       if (busy) return; busy = true; btn.disabled = true; bar.classList.remove('hidden'); save(p);
       try {
-        const words = await timelineWords(app, { locale: lang.value, track: track.value }, (msg, v) => { status.textContent = msg; bar.firstChild.style.width = Math.round((v || 0) * 100) + '%'; });
+        const words = await timelineWords(app, span ? { locale: lang.value, clipIds } : { locale: lang.value, track: track.value }, (msg, v) => { status.textContent = msg; bar.firstChild.style.width = Math.round((v || 0) * 100) + '%'; });
         if (!words.length) throw new Error('No speech found to put on screen.');
         const tall = app.doc.canvas.height > app.doc.canvas.width;
         const plan = planTalkingText(words, docDuration(app.doc), { mode: p.mode, amount: p.amount, tall });
-        let made = null; app.commit(d => { made = placeTalkingText(d, plan, { look: p.look, tall }); });
+        let made = null; app.commit(d => { made = placeTalkingText(d, plan, { look: p.look, tall, span }); });
         c(); app.renderAll?.();
         toast(`Talking text: ${[made.lines && `${made.lines} spoken line${made.lines === 1 ? '' : 's'}`, made.pops && `${made.pops} key word${made.pops === 1 ? '' : 's'}`, made.emoji && `${made.emoji} emoji`].filter(Boolean).join(', ') || 'nothing to show'}. ⌘Z takes it off.`, 6000);
       } catch (e) { status.textContent = e.message; busy = false; btn.disabled = false; }

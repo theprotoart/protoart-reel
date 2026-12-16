@@ -63,8 +63,14 @@ impl Job {
             let mut chans = vec![read(&lv.a)];
             if lv.stereo { chans.push(read(&lv.b)); }
             let res: Vec<Vec<f32>> = chans.iter().map(|c| crate::stretch::resample(c, sr / self.rate, out_n)).collect();
-            let out = if s.map.is_empty() { crate::stretch::stretch(&res, s.speed, &self.win, self.tol) }
-                else { crate::stretch::follow_map(&res, &s.map, self.rate, map_n, s.tape, &self.win, self.tol) };
+            let mut out = if !s.map.is_empty() { crate::stretch::follow_map(&res, &s.map, self.rate, map_n, s.tape, &self.win, self.tol) }
+                else if s.tape_plain && s.speed != 1.0 {
+                    // (1.18) like tape at its plain speed (it's only here because its pitch is moved too), as export-worker.js
+                    let out_len = (s.dur * self.rate).ceil() as usize;
+                    if out_len > (self.rate as usize) * 60 * 60 * 3 { return Err("a stretched clip is too long".into()); }
+                    res.iter().map(|c| crate::stretch::resample(c, s.speed, out_len)).collect()
+                } else { crate::stretch::stretch(&res, s.speed, &self.win, self.tol) };
+            if s.pitch != 0.0 { out = crate::stretch::pitch_shift(&out, s.pitch.clamp(-24.0, 24.0), &self.win, self.tol); }
             s.l = out[0].clone();
             s.r = if out.len() > 1 { out[1].clone() } else { out[0].clone() };
             s.ready = true;

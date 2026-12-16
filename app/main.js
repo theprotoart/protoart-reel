@@ -170,6 +170,24 @@ async function serve(request) {
     const f = external.get(`${parts[2]}/${parts[3]}`);
     return f ? serveFile(f, request) : new Response('Not found', { status: 404 });
   }
+  // /a/<token>/<animation>/<frame>: a frame of an animation Reel rendered (1.21), from the project's Animations folder
+  if (parts[1] === 'a' && parts.length === 5) {
+    let p;
+    try { p = projectOf(parts[2]); } catch { return new Response('Not found', { status: 404 }); }
+    if (!ANIM_ID.test(parts[3]) || !/^\d{5}\.png$/.test(parts[4])) return new Response('Not found', { status: 404 });
+    return serveFile(path.join(p.dir, 'Animations', parts[3], 'frames', parts[4]), request);
+  }
+  // /t/<animation>/poster.jpg: a ready-made animation's picture, for the Graphics page (1.21)
+  if (parts[1] === 't' && parts.length === 4 && /^[a-z0-9-]{1,40}$/.test(parts[2]) && parts[3] === 'poster.jpg') {
+    return serveFile(path.join(__dirname, 'assets', 'animations', parts[2], 'poster.jpg'), request);
+  }
+  // /c/<character>/<file>: a character's pose or its thumbnail (1.12)
+  if (parts[1] === 'c' && parts.length === 4) {
+    const id = parts[2], file = decodeURIComponent(parts[3]);
+    if (!charId(id) || !charFile(file)) return new Response('Not found', { status: 404 });
+    for (const r of [charBuiltIn(), charUser()]) { const f = path.join(r, id, file); if (await fs.promises.stat(f).then(x => x.isFile(), () => false)) return serveFile(f, request); }
+    return new Response('Not found', { status: 404 });
+  }
   if (!EDITOR_FILES.test(url.pathname)) return new Response('Not found', { status: 404 });
   return serveFile(path.join(__dirname, url.pathname), request);
 }
@@ -249,7 +267,7 @@ async function closeHandle(id) {
   handles.delete(id);
   await h.queue.catch(() => {});
   h.closed = true;
-  await h.fh.close().catch(() => {});
+  await h.fh?.close().catch(() => {}); // a native screen file has none: reel-capture writes it
   return h;
 }
 
@@ -259,6 +277,8 @@ const recording = {
   active: false, sourceId: null, systemAudio: false, cursor: null, cursorTimer: null, windowTimer: null,
   started: 0, blocker: null, project: null,
   marks: [], // ⌥⇧⌘M while recording: ms of recorded time
+  plan: null, // (1.23) the parts you're recording (a template's, or a versus video's rounds): the panel shows which one you're on
+  winners: [], // (1.23) who won each round, picked on the panel as you go
   paused: false, pausedMs: 0, pauseAt: 0, // pause: nothing is recorded, and the pointer track skips the gap
 };
 /** Time recorded so far, in ms, leaving out pauses (the pointer, clicks and keys use this clock). */
@@ -281,7 +301,7 @@ async function listSources() {
     });
 }
 
-function startCursorTrack(sourceId) {
+function startCursorTrack(sourceId, second = null) {
   const displays = screen.getAllDisplays();
   const src = sourceId.startsWith('screen:') ? displays.find(d => sourceId.includes(String(d.id))) || screen.getPrimaryDisplay() : null;
   recording.cursor = { version: 2, display: src ? { bounds: src.bounds, scale: src.scaleFactor } : null, rate: 30, points: [], clicks: [], keys: [] };
@@ -295,19 +315,24 @@ function startCursorTrack(sourceId) {
   }, 33);
   // a single window: where it is on screen, so the pointer can be placed on its picture (Smart Zoom and Auto Edit
   // follow it). Checked twice a second; kept only when it moves or changes size: [ms, x, y, width, height].
-  const wm = /^window:(\d+)/.exec(sourceId);
-  if (wm) {
-    const wid = Number(wm[1]), cur = recording.cursor;
-    cur.window = { id: wid, frames: [] };
+  // (1.21) and a second window recorded beside it (two windows, side by side): its place too, as window2, so a
+  // versus video's spotlight can tell which window the pointer is over
+  const cur = recording.cursor, watch = [];
+  const wm = /^window:(\d+)/.exec(sourceId), wm2 = /^window:(\d+)/.exec(second || '');
+  if (wm) { cur.window = { id: Number(wm[1]), frames: [] }; watch.push(cur.window); }
+  if (wm2) { cur.window2 = { id: Number(wm2[1]), frames: [] }; watch.push(cur.window2); }
+  if (watch.length) {
     let busy = false;
     const look = async () => {
       if (busy || recording.cursor !== cur || recording.paused) return;
       busy = true;
       try {
-        const b = await audio.windowBounds(wid);
-        const f = cur.window.frames, last = f[f.length - 1];
-        if (b && recording.cursor === cur && f.length < 20000 && !(last && last[1] === b.x && last[2] === b.y && last[3] === b.width && last[4] === b.height))
-          f.push([recordedMs(t0), b.x, b.y, b.width, b.height]);
+        for (const w of watch) {
+          const b = await audio.windowBounds(w.id);
+          const f = w.frames, last = f[f.length - 1];
+          if (b && recording.cursor === cur && f.length < 20000 && !(last && last[1] === b.x && last[2] === b.y && last[3] === b.width && last[4] === b.height))
+            f.push([recordedMs(t0), b.x, b.y, b.width, b.height]);
+        }
       } finally { busy = false; }
     };
     look();
@@ -349,7 +374,7 @@ const HUD_URL = `${APP_ORIGIN}/renderer/hud.html`;
 function showHud() {
   if (hud && !hud.isDestroyed()) return;
   const wa = screen.getPrimaryDisplay().workArea;
-  const w = 740, h = 48; // (1.15: room for the mic meter)
+  const w = 740, h = recording.plan ? 92 : 48; // (1.15: room for the mic meter; 1.23: a second row for the part you're on)
   hud = new BrowserWindow({
     width: w, height: h, x: Math.round(wa.x + (wa.width - w) / 2), y: Math.round(wa.y + wa.height - h - 18),
     frame: false, transparent: true, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
@@ -369,6 +394,7 @@ function showHud() {
   hud.webContents.on('will-navigate', e => e.preventDefault());
   hud.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   hud.loadURL(HUD_URL);
+  hud.webContents.on('did-finish-load', () => { if (hud && !hud.isDestroyed() && recording.plan) hud.webContents.send('hud:plan', recording.plan); });
   hud.once('ready-to-show', () => { if (hud && !hud.isDestroyed()) hud.showInactive(); });
   hud.on('closed', () => { hud = null; });
 }
@@ -386,6 +412,23 @@ ipcMain.on('hud:stop', event => { if (fromHud(event)) sendMenu('stop-recording')
 ipcMain.on('hud:pause', event => { if (fromHud(event)) sendMenu('pause-recording'); });
 ipcMain.on('hud:discard', event => { if (fromHud(event)) sendMenu('discard-recording'); });
 ipcMain.on('hud:mark', event => { if (fromHud(event)) dropMark(); });
+// (1.23) who won the round you're on, picked on the panel (a, b, tie, or null: later)
+ipcMain.on('hud:won', (event, i, w) => { if (fromHud(event)) setWinner(i, w); });
+function setWinner(i, w) {
+  if (!recording.active || !recording.plan?.versus) return;
+  const k = Number(i);
+  if (!Number.isInteger(k) || k < 0 || k > 60 || !['a', 'b', 'tie', null].includes(w)) return;
+  recording.winners[k] = w;
+}
+/** (1.23) A plan from the editor, checked: { title: 'Round' | 'Step' | 'Part', parts: [names], versus: bool, sides: [a, b] }. */
+function recPlan(p) {
+  if (!p || typeof p !== 'object' || !Array.isArray(p.parts)) return null;
+  const str = (v, n) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
+  const parts = p.parts.slice(0, 40).map(x => str(x, 60)).filter(Boolean);
+  if (!parts.length) return null;
+  return { title: ['Round', 'Step', 'Part', 'Chapter'].includes(p.title) ? p.title : 'Part', parts, versus: p.versus === true,
+    sides: Array.isArray(p.sides) ? [str(p.sides[0], 30) || 'Left', str(p.sides[1], 30) || 'Right'] : ['Left', 'Right'] };
+}
 // the microphone's level while recording (1.15), from the editor's recorder to the panel's meter
 /** A marker at this moment of the recording (recorded time, so pauses don't push it later). */
 function dropMark() {
@@ -638,6 +681,15 @@ const handle = (channel, fn) => ipcMain.handle(channel, async (event, ...args) =
   return fn(...args);
 });
 const on = (channel, fn) => ipcMain.on(channel, (event, ...args) => { if (fromEditor(event)) fn(...args); });
+// (1.21) why each recording stopped (~/Library/Logs/ProtoArt Reel/recording.log, the last 100 KB kept): a take that
+// ends early can be explained afterwards
+on('rec:log', line => {
+  try {
+    const file = path.join(app.getPath('logs'), 'recording.log'); fs.mkdirSync(path.dirname(file), { recursive: true });
+    try { if (fs.statSync(file).size > 100 * 1024) fs.writeFileSync(file, fs.readFileSync(file).subarray(-50 * 1024)); } catch { /* new */ }
+    fs.appendFileSync(file, `${new Date().toISOString()} ${String(line).replace(/[\r\n]+/g, ' ').slice(0, 500)}\n`);
+  } catch { /* the log is a nicety */ }
+});
 on('rec:level', peak => { const v = Number(peak); if (hud && !hud.isDestroyed() && Number.isFinite(v)) hud.webContents.send('hud:level', Math.max(0, Math.min(1, v))); });
 
 // ------------------------------------------------------------------ library: reveal, replace, Global Library
@@ -734,6 +786,162 @@ handle('global:remove', async file => {
   await shell.trashItem(path.join(globalDir(), file)).catch(() => {});
   return true;
 });
+// ------------------------------------------------------------------ characters (1.12): poses for talking-head videos
+// A character is a folder of see-through pictures (poses) with character.json: { id, name, poses: [{ id, file, thumb,
+// w, h, cats: [...], point?, full? }] }. Reel's own (assets/characters) come with the app; ones people add live in
+// the app's data folder (Characters/). Category changes are kept beside them (tags-<id>.json), so Reel's own can be
+// re-sorted too without touching the app.
+const CHAR_CATS = ['pointing', 'happy', 'thumbs-up', 'thinking', 'explaining', 'confused', 'surprised', 'frustrated', 'cool', 'stop', 'shh', 'come-here', 'working', 'bye', 'talking', 'counting', 'holding', 'subscribe', 'peeking', 'sad', 'love', 'bored'];
+const CHAR_POINT = ['left', 'up-left', 'up', 'up-right', 'right', 'down-left', 'down', 'down-right', 'at-you', 'behind'];
+const charBuiltIn = () => path.join(__dirname, 'assets', 'characters');
+const charUser = () => path.join(app.getPath('userData'), 'Characters');
+const charId = s => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(s);
+const charFile = s => typeof s === 'string' && /^[A-Za-z0-9_-]{1,60}\.(webp|png|jpe?g)$/.test(s);
+async function charPacks() {
+  const out = [];
+  for (const [root, builtIn] of [[charBuiltIn(), true], [charUser(), false]]) {
+    for (const d of await fs.promises.readdir(root, { withFileTypes: true }).catch(() => [])) {
+      if (!d.isDirectory() || !charId(d.name)) continue;
+      try {
+        const j = JSON.parse(await fs.promises.readFile(path.join(root, d.name, 'character.json'), 'utf8'));
+        const tags = JSON.parse(await fs.promises.readFile(path.join(charUser(), `tags-${d.name}.json`), 'utf8').catch(() => '{}'));
+        // (1.21) poses added to Reel's own character live in the data folder beside it (extra.json there)
+        if (builtIn) { const x = JSON.parse(await fs.promises.readFile(path.join(charUser(), d.name, 'extra.json'), 'utf8').catch(() => '{}')); if (Array.isArray(x.poses)) j.poses = [...(j.poses || []), ...x.poses]; }
+        const poses = (Array.isArray(j.poses) ? j.poses : []).filter(q => q && charId(String(q.id).toLowerCase()) && charFile(q.file))
+          .map(q => ({ id: q.id, file: q.file, thumb: charFile(q.thumb) ? q.thumb : q.file, w: Number(q.w) || 0, h: Number(q.h) || 0,
+            cats: (Array.isArray(q.cats) ? q.cats : []).filter(c => CHAR_CATS.includes(c)), ...(CHAR_POINT.includes(q.point) ? { point: q.point } : {}), ...(q.full ? { full: true } : {}),
+            ...(Number(q.size) >= 0.3 && Number(q.size) <= 3 ? { size: Number(q.size) } : {}), ...(typeof q.name === 'string' ? { name: q.name.slice(0, 60) } : {}), ...(['left', 'right', 'bottom'].includes(q.edge) ? { edge: q.edge } : {}),
+            ...(tags[q.id] || {}) }));
+        // (1.21) poses taken out (Remove this pose) are kept aside, so they can be brought back
+        out.push({ id: d.name, name: String(j.name || d.name).slice(0, 60), builtIn, poses: poses.filter(q => !q.hidden && !q.deleted), hidden: poses.filter(q => q.hidden && !q.deleted) });
+      } catch { /* not a character */ }
+    }
+  }
+  return out;
+}
+const charDir = async id => { if (!charId(id)) throw new Error('Bad character'); for (const r of [charBuiltIn(), charUser()]) { const d = path.join(r, id); if (await fs.promises.stat(path.join(d, 'character.json')).then(() => true, () => false)) return { dir: d, builtIn: r === charBuiltIn() }; } throw new Error('That character isn’t here any more'); };
+handle('chars:list', () => charPacks());
+handle('chars:import', async (token, id, poseId) => {
+  const p = projectOf(token);
+  const pack = (await charPacks()).find(k => k.id === id), pose = pack?.poses.find(q => q.id === poseId);
+  if (!pose) throw new Error('That pose isn’t here any more');
+  const { dir } = await charDir(id);
+  const own = path.join(dir, pose.file), added = path.join(charUser(), id, pose.file);
+  const [out] = await importFiles(p, [await fs.promises.stat(own).then(() => own, () => added)]);
+  if (!out || out.error) throw new Error(out?.error || 'Couldn’t read that pose');
+  if (!out.width && pose.w) { out.width = pose.w; out.height = pose.h; }
+  out.name = `${pack.name} · ${pose.id}`; out.role = 'import';
+  return out;
+});
+handle('chars:tag', async (id, poseId, t) => {
+  await charDir(id);
+  if (typeof poseId !== 'string' || poseId.length > 40 || !t || typeof t !== 'object') throw new Error('Bad pose');
+  const f = path.join(charUser(), `tags-${id}.json`);
+  const all = JSON.parse(await fs.promises.readFile(f, 'utf8').catch(() => '{}'));
+  all[poseId] = { cats: (Array.isArray(t.cats) ? t.cats : []).filter(c => CHAR_CATS.includes(c)), point: CHAR_POINT.includes(t.point) ? t.point : undefined, full: !!t.full, ...(t.hidden ? { hidden: true } : {}), ...(all[poseId]?.deleted ? { deleted: true } : {}) };
+  await fs.promises.mkdir(charUser(), { recursive: true });
+  await writeAtomic(f, JSON.stringify(all, null, 1));
+  return true;
+});
+/** A new character from a folder of pictures (or some picked pictures): copied into Reel's own folder. */
+handle('chars:add', async name => {
+  const nm = String(name || '').trim().slice(0, 60) || 'My character';
+  const r = await dialog.showOpenDialog(win, { title: `Pick the poses for “${nm}”`, message: 'Pick a folder of poses, or the pictures themselves (PNG or WebP with a see-through background works best)', buttonLabel: 'Add these poses',
+    properties: ['openFile', 'openDirectory', 'multiSelections'], filters: [{ name: 'Pictures', extensions: ['png', 'webp', 'jpg', 'jpeg'] }] });
+  if (r.canceled || !r.filePaths.length) return null;
+  const files = [];
+  for (const f of r.filePaths) {
+    const st = await fs.promises.stat(f).catch(() => null);
+    if (st?.isDirectory()) { for (const d of (await fs.promises.readdir(f)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) if (/\.(png|webp|jpe?g)$/i.test(d) && !d.startsWith('.')) files.push(path.join(f, d)); }
+    else if (st?.isFile() && /\.(png|webp|jpe?g)$/i.test(f)) files.push(f);
+  }
+  if (!files.length) throw new Error('No PNG, WebP or JPEG pictures there.');
+  const base = nm.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'character';
+  let id = base, n = 2;
+  while ((await charPacks()).some(k => k.id === id)) id = `${base}-${n++}`;
+  const dir = path.join(charUser(), id);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const poses = [];
+  for (const [i, f] of files.slice(0, 500).entries()) {
+    const pid = 'p' + String(i + 1).padStart(3, '0'), ext = path.extname(f).toLowerCase().replace('.jpeg', '.jpg'), file = pid + ext;
+    await fs.promises.copyFile(f, path.join(dir, file));
+    const img = nativeImage.createFromPath(f), s = img.getSize();
+    let thumb = file;
+    if (s.width && s.height) { try { await fs.promises.writeFile(path.join(dir, pid + '-t.png'), img.resize({ height: 180, quality: 'good' }).toPNG()); thumb = pid + '-t.png'; } catch { /* the full picture shows */ } }
+    poses.push({ id: pid, file, thumb, w: s.width, h: s.height, cats: [], from: path.basename(f).slice(0, 120) });
+  }
+  await writeAtomic(path.join(dir, 'character.json'), JSON.stringify({ format: 1, id, name: nm, poses }, null, 1));
+  return id;
+});
+/** The pose files a character's own folder (or, for Reel's own, its folder in the data folder) holds, and their list. */
+async function charOwn(id) {
+  const { dir, builtIn } = await charDir(id);
+  const home = builtIn ? path.join(charUser(), id) : dir, listFile = path.join(home, builtIn ? 'extra.json' : 'character.json');
+  const j = JSON.parse(await fs.promises.readFile(listFile, 'utf8').catch(() => (builtIn ? '{"format":1,"poses":[]}' : 'null')));
+  if (!j || !Array.isArray(j.poses)) throw new Error('That character’s list of poses couldn’t be read');
+  return { home, listFile, j, builtIn };
+}
+/** (1.21) New poses for a character: pictures picked on this Mac, copied in (Reel's own character too). */
+handle('chars:addPoses', async id => {
+  const pack = (await charPacks()).find(k => k.id === id);
+  if (!pack) throw new Error('That character isn’t here any more');
+  const r = await dialog.showOpenDialog(win, { title: `New poses for “${pack.name}”`, message: 'Pick the pictures (or a folder of them). PNG or WebP with a see-through background works best.', buttonLabel: 'Add these poses',
+    properties: ['openFile', 'openDirectory', 'multiSelections'], filters: [{ name: 'Pictures', extensions: ['png', 'webp', 'jpg', 'jpeg'] }] });
+  if (r.canceled || !r.filePaths.length) return null;
+  const files = [];
+  for (const f of r.filePaths) {
+    const st = await fs.promises.stat(f).catch(() => null);
+    if (st?.isDirectory()) { for (const d of (await fs.promises.readdir(f)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) if (/\.(png|webp|jpe?g)$/i.test(d) && !d.startsWith('.')) files.push(path.join(f, d)); }
+    else if (st?.isFile() && /\.(png|webp|jpe?g)$/i.test(f)) files.push(f);
+  }
+  if (!files.length) throw new Error('No PNG, WebP or JPEG pictures there.');
+  const { home, listFile, j } = await charOwn(id);
+  await fs.promises.mkdir(home, { recursive: true });
+  const taken = new Set([...pack.poses, ...(pack.hidden || [])].map(q => q.id).concat(j.poses.map(q => q.id)));
+  // numbers are never used twice (a deleted pose's number stays retired, so a video using it never gets another)
+  let n = Math.max(1, (Number(j.nextU) || 1)); const next = () => { while (taken.has('u' + String(n).padStart(3, '0'))) n++; const v = 'u' + String(n).padStart(3, '0'); taken.add(v); j.nextU = ++n; return v; };
+  const added = [];
+  for (const f of files.slice(0, 200)) {
+    const pid = next(), ext = path.extname(f).toLowerCase().replace('.jpeg', '.jpg'), file = pid + ext;
+    await fs.promises.copyFile(f, path.join(home, file));
+    const img = nativeImage.createFromPath(f), s = img.getSize();
+    let thumb = file;
+    if (s.width && s.height) { try { await fs.promises.writeFile(path.join(home, pid + '-t.png'), img.resize({ height: 180, quality: 'good' }).toPNG()); thumb = pid + '-t.png'; } catch { /* the full picture shows */ } }
+    const q = { id: pid, file, thumb, w: s.width, h: s.height, cats: [], from: path.basename(f).slice(0, 120) };
+    j.poses.push(q); added.push(q.id);
+  }
+  await writeAtomic(listFile, JSON.stringify(j, null, 1));
+  return added;
+});
+/** (1.21) Delete a pose for good: one you added goes to the Trash; one of Reel's own is taken off the list for good. */
+handle('chars:deletePose', async (id, poseId) => {
+  if (typeof poseId !== 'string' || !charId(poseId.toLowerCase())) throw new Error('Bad pose');
+  const { home, listFile, j, builtIn } = await charOwn(id);
+  const i = j.poses.findIndex(q => q.id === poseId);
+  if (i >= 0) {
+    const q = j.poses[i];
+    for (const f of new Set([q.file, q.thumb])) if (charFile(f)) await shell.trashItem(path.join(home, f)).catch(() => {});
+    j.poses.splice(i, 1);
+    await writeAtomic(listFile, JSON.stringify(j, null, 1));
+  } else if (builtIn) {
+    // one of the poses Reel comes with: its files are part of the app, so it's taken off the list for good
+    const f = path.join(charUser(), `tags-${id}.json`);
+    const all = JSON.parse(await fs.promises.readFile(f, 'utf8').catch(() => '{}'));
+    all[poseId] = { ...(all[poseId] || {}), deleted: true };
+    await fs.promises.mkdir(charUser(), { recursive: true });
+    await writeAtomic(f, JSON.stringify(all, null, 1));
+  } else throw new Error('That pose isn’t here any more');
+  return true;
+});
+handle('chars:remove', async id => {
+  const { dir, builtIn } = await charDir(id);
+  if (builtIn) throw new Error('Reel’s own character can’t be removed');
+  await shell.trashItem(dir);
+  await fs.promises.rm(path.join(charUser(), `tags-${id}.json`), { force: true });
+  return true;
+});
+handle('chars:reveal', async () => { await fs.promises.mkdir(charUser(), { recursive: true }); shell.openPath(charUser()); });
+
 handle('global:reveal', async () => { await fs.promises.mkdir(globalDir(), { recursive: true }); shell.openPath(globalDir()); });
 
 /** Recent projects plus every project in Movies › ProtoArt Reel, newest first. */
@@ -867,7 +1075,11 @@ handle('project:save', async (token, doc, poster) => {
 // ------------------------------------------------------------------ archive and templates
 /** Every media-folder file a project needs: clip media plus pointer tracks, effects, mattes, LUTs… */
 async function neededFiles(dir, doc, onlyUsed) {
-  const usedIds = new Set((doc.clips || []).map(c => c.media).filter(Boolean));
+  // (1.16) nested clips' media too
+  const every = []; const walkClips = cs => { for (const c of cs || []) { every.push(c); if (c && c.type === 'nest' && c.nest) walkClips(c.nest.clips); } };
+  walkClips(doc.clips);
+  // (1.19) and the originals a clip can go back to: a cut-out picture's, a reversed clip's
+  const usedIds = new Set(every.flatMap(c => [c.media, c.cutoutFrom, c.reversed && c.reversed.media]).filter(Boolean));
   const media = onlyUsed ? (doc.media || []).filter(m => usedIds.has(m.id)) : (doc.media || []);
   const names = new Set();
   const walk = v => {
@@ -885,6 +1097,11 @@ async function copyProject(srcDir, destDir, { onlyUsed = true, rename } = {}) {
   const { files, media } = await neededFiles(srcDir, doc, onlyUsed);
   await fs.promises.mkdir(path.join(destDir, 'media'), { recursive: true });
   for (const f of files) await fs.promises.copyFile(path.join(srcDir, 'media', f), path.join(destDir, 'media', f), fs.constants.COPYFILE_FICLONE);
+  // (1.21) the animations the edit uses (their frames and the scene they were made from)
+  for (const id of new Set(JSON.stringify(doc.clips || []).match(/anim-[a-z0-9]{6,24}/g) || [])) {
+    const from = path.join(srcDir, 'Animations', id);
+    if (await fs.promises.stat(from).then(x => x.isDirectory(), () => false)) await fs.promises.cp(from, path.join(destDir, 'Animations', id), { recursive: true });
+  }
   doc.media = media;
   if (rename) doc.name = rename;
   await writeAtomic(path.join(destDir, 'project.json'), JSON.stringify(doc));
@@ -1214,7 +1431,16 @@ handle('rec:begin', async (token, tracks, apps, input) => {
   const appList = validate.recApps(apps);
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
   const out = {};
+  const nativeSpecs = []; // (1.23: a two-window take can have both windows recorded by macOS)
   for (const t of specs) {
+    if (t.format === 'native') {
+      // macOS's own recorder writes this file itself (reel-capture): a handle with no file open, only its place
+      const name = await freeMediaName(p, `rec-${stamp}-${t.role}-raw.mp4`);
+      const id = handleSeq++;
+      handles.set(id, { file: path.join(mediaDir(p), name), kind: 'rec', bytes: 0, queue: Promise.resolve(), role: t.role, format: 'mp4', native: true, name, project: p });
+      out[t.role] = id; nativeSpecs.push(t);
+      continue;
+    }
     const ext = t.format === 'wav' ? '.wav' : '.mp4';
     const name = await freeMediaName(p, `rec-${stamp}-${t.role}${t.format === 'wav' ? '' : '-raw'}${ext}`);
     const id = await openHandle(path.join(mediaDir(p), name), 'rec', { role: t.role, format: t.format, name, project: p, rate: t.sampleRate, channels: t.channels });
@@ -1238,15 +1464,117 @@ handle('rec:begin', async (token, tracks, apps, input) => {
   }
   recording.active = true;
   recording.paused = false; recording.pausedMs = 0; recording.pauseAt = 0; recording.marks = [];
+  recording.plan = recPlan(input && typeof input === 'object' ? input.plan : null); recording.winners = [];
+  if (hud && !hud.isDestroyed()) hud.webContents.send('hud:plan', recording.plan);
   recording.project = p;
   recording.stamp = stamp;
   recording.started = Date.now();
   // a new take while the panel is up (RETAKE): its clock and marker count start again
   if (hud && !hud.isDestroyed()) { hud.webContents.send('hud:paused', false, 0); hud.webContents.send('hud:marked', 0); }
-  if (recording.sourceId) { startCursorTrack(recording.sourceId); startInputTrack(input && typeof input === 'object' ? { clicks: input.clicks === true, keys: input.keys === true } : null); }
+  if (recording.sourceId) {
+    const second = input && typeof input === 'object' && typeof input.second === 'string' && /^window:\d+(:\d+)?$/.test(input.second) ? input.second : null;
+    startCursorTrack(recording.sourceId, second);
+    startInputTrack(input && typeof input === 'object' ? { clicks: input.clicks === true, keys: input.keys === true } : null);
+  }
   setRecordingUi(true);
+  if (nativeSpecs.length) {
+    // the screen through macOS's own recorder, started last so the pointer track is already running; it answers once
+    // its first frame is in the file. If it can't start, everything begun here is undone and the editor records
+    // the usual way instead. (1.23) A two-window take: each window its own recorder, both without the pointer (Reel
+    // draws it, on the window it's over), started together; the Mac's sound comes with the first.
+    const sys = specs.find(t => t.role === 'system' && t.format === 'wav');
+    const second = input && typeof input === 'object' && typeof input.second === 'string' && /^window:\d+(:\d+)?$/.test(input.second) ? input.second : null;
+    try {
+      const ats = await Promise.all(nativeSpecs.map(t => {
+        if (t.role === 'screen2' && !second) throw new Error('No second window');
+        return startCapture(handles.get(out[t.role]), t, t.role === 'screen' && sys ? handles.get(out.system) : null, t.role === 'screen2' ? second : recording.sourceId);
+      }));
+      const now = Date.now();
+      out.__native = { leadMs: now - ats[0], cursorLeadMs: now - (recording.cursorT0 || recording.started), ...(ats[1] ? { leadMs2: now - ats[1] } : {}) };
+    } catch (e) {
+      await undoBegin(out);
+      throw e;
+    }
+  }
   return out;
 });
+
+// ------------------------------------------------------------------ macOS's own screen recorder (reel-capture)
+const CAPTURE_BIN = path.join(__dirname, 'bin', 'reel-capture');
+handle('rec:nativeAvailable', async () => {
+  if (process.platform !== 'darwin' || Number(os.release().split('.')[0]) < 23) return false; // macOS 14 and up
+  try { await fs.promises.access(CAPTURE_BIN, fs.constants.X_OK); return true; } catch { return false; }
+});
+
+/** Starts reel-capture writing the screen to h.file (and the Mac's sound into the WAV `sysH`); resolves with the time
+ *  of its first frame, rejects with macOS's reason. */
+function startCapture(h, spec, sysH, sourceId = recording.sourceId) {
+  return new Promise((resolve, reject) => {
+    const args = ['--source', sourceId, '--out', h.file, '--fps', String(spec.fps), '--max', `${spec.max[0]}x${spec.max[1]}`,
+      '--codec', spec.codec, '--cursor', spec.cursor ? '1' : '0', '--audio', sysH ? '1' : '0', '--rate', String(sysH ? sysH.rate : 48000)];
+    let proc;
+    try { proc = spawn(CAPTURE_BIN, args, { stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { reject(e); return; }
+    const cap = { proc, h, error: '', done: null, exited: false, exit: null };
+    cap.exit = new Promise(r => proc.on('close', code => { cap.exited = true; r(code); }));
+    (recording.captures ||= []).push(cap);
+    let settled = false;
+    const fail = msg => { if (settled) return; settled = true; clearTimeout(timer); try { proc.kill('SIGKILL'); } catch { /* gone */ } reject(new Error(msg)); };
+    const timer = setTimeout(() => fail('macOS’s recorder didn’t start within 15 seconds'), 15000);
+    proc.on('error', e => fail(e.message));
+    proc.stdin.on('error', () => {});
+    // the Mac's sound, straight into the recording's WAV (as the browser's was)
+    if (sysH) proc.stdout.on('data', d => appendTo(sysH, d).catch(() => {}));
+    else proc.stdout.resume();
+    let buf = '';
+    proc.stderr.on('data', d => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        let m; try { m = JSON.parse(line); } catch { if (line) cap.error = line.slice(0, 300); continue; }
+        if (m.started && !settled) { settled = true; clearTimeout(timer); resolve(Date.now()); }
+        else if (m.error) { cap.error = String(m.error).slice(0, 300); fail(cap.error); }
+        else if (m.ended) { if (win && !win.isDestroyed()) win.webContents.send('rec:nativeEnded', String(m.ended).slice(0, 200)); }
+        else if (m.done) cap.done = m.done;
+      }
+    });
+    cap.exit.then(code => { if (!settled) fail(cap.error || `macOS’s recorder stopped (${code})`); });
+  });
+}
+
+/** Asks reel-capture to finish its file and waits for it (then makes sure it's gone). */
+async function stopCapture() {
+  const caps = recording.captures || [];
+  if (!caps.length) return null;
+  recording.captures = [];
+  // (1.23) every one at once (a two-window take has two)
+  await Promise.all(caps.map(async cap => {
+    if (cap.exited) return;
+    try { cap.proc.stdin.write('stop\n'); } catch { /* gone */ }
+    const wait = ms => Promise.race([cap.exit, new Promise(r => setTimeout(r, ms))]);
+    await wait(30000);
+    if (!cap.exited) { try { cap.proc.kill('SIGTERM'); } catch { /* gone */ } await wait(10000); }
+    if (!cap.exited) { try { cap.proc.kill('SIGKILL'); } catch { /* gone */ } await wait(2000); }
+  }));
+  return caps.find(c => c.error && !c.done) || caps[0];
+}
+
+/** A recording that couldn't start: every file it opened closed and removed, the pointer track and apps stopped. */
+async function undoBegin(out) {
+  await stopCapture().catch(() => {});
+  stopCursorTrack();
+  recording.active = false;
+  setRecordingUi(false);
+  if (recording.apps && recording.apps.length) {
+    await audio.recStop(recording.stamp).catch(() => {});
+    for (const a of recording.apps) await fs.promises.rm(path.join(mediaDir(recording.project), a.file), { force: true }).catch(() => {});
+    recording.apps = [];
+  }
+  for (const id of Object.values(out)) {
+    const h = await closeHandle(id);
+    if (h) await fs.promises.rm(h.file, { force: true }).catch(() => {});
+  }
+}
 
 /** Pause or resume: the editor pauses its recorders; here the pointer track, the apps' sound and the panel follow. */
 // Your ums found by the Rust helper, off the editor's thread. Answers null when the helper isn't in this build
@@ -1315,11 +1643,6 @@ handle('core:watch', async (id, token, name, o) => {
 });
 handle('core:watchStop', async id => { coreWatches.get(id)?.(); });
 
-handle('core:umFind', async (model, samples) => {
-  if (!core.available()) return null;
-  if (!(samples instanceof Float32Array) || !model || typeof model !== 'object') return null;
-  try { return await core.umFind(model, samples); } catch { return null; }
-});
 
 // free space on the drive a project records to (1.11: the recorder watches it, and warns and stops in time)
 handle('rec:free', async token => {
@@ -1333,6 +1656,7 @@ handle('rec:pause', async paused => {
   if (paused) recording.pauseAt = Date.now();
   else recording.pausedMs += Date.now() - recording.pauseAt;
   recording.paused = paused;
+  for (const cap of recording.captures || []) { try { cap.proc.stdin.write(paused ? 'pause\n' : 'resume\n'); } catch { /* finished already */ } }
   // the panel and the menu-bar icon change at once; the apps' sound follows (it can take a moment)
   if (hud && !hud.isDestroyed()) hud.webContents.send('hud:paused', paused, recordedMs(recording.started));
   recTrayMenu();
@@ -1356,6 +1680,9 @@ handle('rec:end', async (ids, meta, stayHidden) => {
   recording.active = false;
   const p = recording.project;
   const results = [];
+  // macOS's recorder finishes its file first (its sound goes into the system WAV up to the last sample)
+  const cap = await stopCapture();
+  if (cap && cap.error && !cap.done) console.warn('reel-capture:', cap.error);
   if (!Array.isArray(ids)) ids = [];
   for (const id of ids) {
     const h = await closeHandle(id);
@@ -1397,12 +1724,13 @@ handle('rec:end', async (ids, meta, stayHidden) => {
   }
   // stayHidden: the recording carries on in a new part straight away (see RESUME after the Mac ended the capture)
   if (win && !win.isDestroyed() && stayHidden !== true) { win.show(); win.focus(); }
-  return { media: results, cursor: cursorFile, cursorClicks: cursor?.clicks?.length || 0, cursorKeys: cursor?.keys?.length || 0, inputError: recording.inputError || '', offsets: validate.offsets(meta), marks: recording.marks.slice() };
+  return { media: results, cursor: cursorFile, cursorClicks: cursor?.clicks?.length || 0, cursorKeys: cursor?.keys?.length || 0, inputError: recording.inputError || '', offsets: validate.offsets(meta), marks: recording.marks.slice(), winners: recording.plan?.versus ? recording.winners.slice(0, 60).map(w => w ?? null) : [] };
 });
 
 handle('rec:cancel', async ids => {
   setRecordingUi(false);
   stopCursorTrack();
+  await stopCapture().catch(() => {});
   recording.active = false;
   if (recording.apps && recording.apps.length) {
     await audio.recStop(recording.stamp).catch(() => {});
@@ -1420,6 +1748,7 @@ handle('rec:cancel', async ids => {
 // editor can start a fresh take straight away with the same screen, camera and microphone.
 handle('rec:discard', async (ids, seconds) => {
   stopCursorTrack();
+  await stopCapture().catch(() => {});
   recording.active = false;
   if (recording.apps && recording.apps.length) {
     await audio.recStop(recording.stamp).catch(() => {});
@@ -1569,11 +1898,14 @@ async function checkMix(p, job) {
   if (!Array.isArray(job.limiters) || job.limiters.length > 16 || job.limiters.some(l => !(l && l.ceil > 0 && l.ceil <= 4 && l.rel >= 0 && l.rel < 1))) throw new Error('Bad limiter');
   for (const pl of job.plans) if (!(pl && Number.isInteger(pl.src) && pl.src >= 0 && pl.src < sources.length && pl.env instanceof Float32Array)) throw new Error('Bad clip plan');
   // what each newer part of the core needs: a loudness target 0.6, click sounds 0.7, keep-pitch 0.8, effects 0.9,
-  // the built-in master 1.0, time maps 1.1; an older core isn't asked
-  const needs = job.maps != null ? 11 : job.loud != null && (job.loud.master != null || job.loud.target == null) ? 10 : job.fx != null ? 9 : job.stretch != null ? 8 : job.clicks != null ? 7 : job.loud != null ? 6 : 0;
+  // the built-in master 1.0, time maps 1.1, pitch 1.18 (needs 28: 10 + its minor version); an older core isn't asked
+  const needs = job.pitch != null ? 28 : job.maps != null ? 11 : job.loud != null && (job.loud.master != null || job.loud.target == null) ? 10 : job.fx != null ? 9 : job.stretch != null ? 8 : job.clicks != null ? 7 : job.loud != null ? 6 : 0;
   if (job.maps != null) {
     const okMap = m => m == null || (m && typeof m.tape === 'boolean' && m.dur > 0 && m.dur < 3 * 3600 && Array.isArray(m.pts) && m.pts.length >= 2 && m.pts.length <= 10000 && m.pts.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)));
     if (!(Array.isArray(job.maps) && job.stretch && job.fx && job.maps.length === job.stretch.clips.length && job.maps.every(okMap))) throw new Error('Bad time maps');
+  }
+  if (job.pitch != null) { // (1.18) semitones per stretched clip
+    if (!(Array.isArray(job.pitch) && job.maps && job.stretch && job.pitch.length === job.stretch.clips.length && job.pitch.every(p => p && Number.isFinite(p.semis) && Math.abs(p.semis) <= 24 && typeof p.tape === 'boolean' && p.dur > 0 && p.dur < 3 * 3600))) throw new Error('Bad pitch');
   }
   if (job.fx != null) {
     const okChain = list => Array.isArray(list) && list.length <= 64 && list.every(u => Array.isArray(u) && Number.isInteger(u[0]) && u[0] >= 0 && u[0] <= 9 && Array.isArray(u[1]) && u[1].length <= 64 && u[1].every(Number.isFinite));
@@ -1702,9 +2034,14 @@ handle('core:videoExport', async (id, token, job) => {
   const ctl = new AbortController();
   coreVideos.set(id, ctl);
   const send = f => { if (win && !win.isDestroyed()) win.webContents.send('core:progress', id, f); };
+  // a log of each export the core draws (~/Library/Logs/ProtoArt Reel/rust-export.log, the last 200 KB kept), so a
+  // failure on the Mac can be read afterwards
+  const log = exportLog();
+  log(`--- ${new Date().toISOString()} ${path.basename(h.dst)}: ${job.w}×${job.h} ${job.fps} fps ${job.codec} ${Math.round(job.vbr / 1e6)} Mbps, ${parts ? parts.length : 1} part(s), sound ${sound ? 'yes' : 'no'}`);
   try {
-    const r = await videoExport({ coreBin: core.binary(), framesBin: FRAMES_BIN, encodeBin: ENCODE_BIN, sources, body: job.body, out: tmp, w: job.w, h: job.h, fps: job.fps,
-      codec: job.codec, vbr: job.vbr, abr: job.abr, sound, onProgress: send, signal: ctl.signal, overlay: !!job.overlay, onOverlay: w => overlayPipe(id).set(w), ...(parts ? { parts } : {}) });
+    const r = await videoExport({ onLog: log, coreBin: core.binary(), framesBin: FRAMES_BIN, encodeBin: ENCODE_BIN, sources, body: job.body, out: tmp, w: job.w, h: job.h, fps: job.fps,
+      codec: job.codec, vbr: job.vbr, abr: job.abr, sound, onProgress: send, signal: ctl.signal, overlay: !!job.overlay, onOverlay: w => overlayPipe(id).add(w), ...(parts ? { parts } : {}),
+      appBytes: () => { try { return app.getAppMetrics().reduce((n, m) => n + (m.memory?.workingSetSize || 0) * 1024, 0); } catch { return 0; } } });
     await closeHandle(id);
     await fs.promises.rm(h.file, { force: true }); // the JavaScript export's part file, unused
     await fs.promises.rename(tmp, h.dst);
@@ -1713,35 +2050,46 @@ handle('core:videoExport', async (id, token, job) => {
   } catch (e) {
     await fs.promises.rm(tmp, { force: true }).catch(() => {});
     throw e;
-  } finally { coreVideos.delete(id); overlayPipe(id).set(null); coreOverlays.delete(id); }
+  } finally { coreVideos.delete(id); overlayPipe(id).close(); coreOverlays.delete(id); }
 });
+function exportLog() {
+  let file = null;
+  try { file = path.join(app.getPath('logs'), 'rust-export.log'); fs.mkdirSync(path.dirname(file), { recursive: true }); } catch { return () => {}; }
+  try { const st = fs.statSync(file); if (st.size > 200 * 1024) { const keep = fs.readFileSync(file).subarray(-100 * 1024); fs.writeFileSync(file, keep); } } catch { /* new */ }
+  return line => { try { fs.appendFileSync(file, line + '\n'); } catch { /* the log is a nicety */ } };
+}
 // the editor's drawing over an export the core draws (titles, call-outs…): sent frame by frame as it's drawn, each
 // written into the core's overlay descriptor before the next is taken (so the editor never runs far ahead)
 const coreOverlays = new Map();
 function overlayPipe(id) {
   let e = coreOverlays.get(id);
   if (!e) {
-    // (a long edit's parts, 1.15: each part's core brings a new pipe; ending one waits for the next)
-    e = { w: undefined };
-    const arm = () => { let set; e.ready = new Promise(r => { set = r; }); e.set = w => { e.w = w; set(w); }; };
-    arm();
-    e.next = () => { e.w = undefined; arm(); };
+    // (a long edit's parts, 1.15: each part's core brings its own pipe, kept in order; the editor's end-of-part note
+    // ends the pipe it was writing to and moves on to the next, even when the next part's core has started already
+    // (1.16: before, a part that finished quickly could have its successor's pipe ended in its place))
+    e = { pipes: [], cur: 0, closed: false, wakers: [] };
+    const wake = () => { for (const f of e.wakers.splice(0)) f(); };
+    e.add = w => { e.pipes.push(w); wake(); }; // (only parts with drawing bring a pipe, as only those get the editor's)
+    e.close = () => { e.closed = true; wake(); };
+    e.changed = () => new Promise(r => e.wakers.push(r));
     coreOverlays.set(id, e);
   }
   return e;
 }
 handle('core:overlay', async (id, data) => {
-  if (typeof id !== 'string' || id.length > 64) throw new Error('Bad overlay');
+  // (an export's id is its file handle's number; never matched before 1.15's fix, so no drawing ever reached the core)
+  if (!Number.isInteger(id) || id < 0) throw new Error('Bad overlay id');
   const e = overlayPipe(id);
   // its core may not have started yet (the export starting, or a long edit's next part waiting for the one before):
   // waits as long as the export is running (a minute at most before it has begun)
-  let w = e.w;
-  for (let waited = 0; w === undefined; waited++) {
-    w = await Promise.race([e.ready, new Promise(r => setTimeout(() => r(undefined), 1000))]);
-    if (w === undefined && (waited > 60 && !coreVideos.has(id))) w = null;
+  let w = e.pipes[e.cur];
+  for (let waited = 0; w === undefined && !e.closed; waited++) {
+    await Promise.race([e.changed(), new Promise(r => setTimeout(r, 1000))]);
+    w = e.pipes[e.cur];
+    if (w === undefined && waited > 60 && !coreVideos.has(id)) break;
   }
   if (!w || w.destroyed) throw new Error('The export stopped');
-  if (data == null) { w.end(); e.next(); return; }
+  if (data == null) { w.end(); e.cur++; return; }
   if (!(data instanceof Uint8Array) || data.length > 64 << 20) throw new Error('Bad overlay');
   await new Promise((res, rej) => {
     const ok = w.write(Buffer.from(data.buffer, data.byteOffset, data.length), err => { if (err) rej(new Error('The export stopped')); });
@@ -1749,6 +2097,8 @@ handle('core:overlay', async (id, data) => {
   });
 });
 
+// (1.15) stops the core's drawing of an export without closing the export: it then goes the usual way
+handle('core:videoAbort', async id => { coreVideos.get(id)?.abort(); });
 handle('export:cancel', async id => {
   coreVideos.get(id)?.abort(); // a video the core is drawing stops
   coreMixes.delete(id); // a mix the core is still writing is thrown away when it ends
@@ -1824,6 +2174,92 @@ handle('still:save', async (token, png, suggested) => {
   return true;
 });
 
+// (1.20) Make Vertical follows whoever is speaking: the faces through a clip and where its shots change (Apple
+// Vision, on this Mac). Kept next to the media, so a second reframe of the same part is instant.
+// ---------------------------------------------------------------- animations from web pages (1.21)
+// A HyperFrames scene (or any page whose animation can be paused and moved to a time) drawn once by Reel into the
+// project's Animations folder, a PNG a frame (see engine/animrender.js). Nothing to install: Reel is Chromium.
+const ANIM_ID = /^anim-[a-z0-9]{6,24}$/;
+const animJobs = new Map();
+handle('anim:import', async (token, jobId, fps) => {
+  const p = projectOf(token);
+  const r = await dialog.showOpenDialog(win, { title: 'Add an animation from a file', message: 'Pick the animation file you were given (its name ends in .html). Anything it uses should be in the same folder.',
+    buttonLabel: 'Add', properties: ['openFile'], filters: [{ name: 'Animation', extensions: ['html', 'htm'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const page = r.filePaths[0];
+  const id = 'anim-' + crypto.randomBytes(6).toString('hex');
+  const dir = path.join(p.dir, 'Animations', id);
+  const job = { cancelled: false }; animJobs.set(String(jobId), job);
+  const progress = v => { if (win && !win.isDestroyed()) win.webContents.send('anim-progress', String(jobId), v); };
+  try {
+    const meta = await require('./engine/animrender').renderScene({ BrowserWindow, session }, page, dir, { fps, job, progress });
+    meta.id = id;
+    await writeAtomic(path.join(dir, 'animation.json'), JSON.stringify(meta, null, 1));
+    return meta;
+  } catch (e) {
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}); // (nothing of a failed one is kept)
+    throw e;
+  } finally { animJobs.delete(String(jobId)); }
+});
+/** The ready-made animations (assets/animations/<id>/index.html): their names, words and colours, for the picker. */
+const ANIM_LIB = () => path.join(__dirname, 'assets', 'animations');
+handle('anim:templates', async () => {
+  const out = [];
+  for (const d of await fs.promises.readdir(ANIM_LIB(), { withFileTypes: true }).catch(() => [])) {
+    if (!d.isDirectory() || !/^[a-z0-9-]{1,40}$/.test(d.name)) continue;
+    try {
+      const html = await fs.promises.readFile(path.join(ANIM_LIB(), d.name, 'index.html'), 'utf8');
+      const name = (/<title>([^<]{1,60})<\/title>/.exec(html) || [])[1] || d.name;
+      const fields = JSON.parse((/<script type="application\/json" id="reel-fields">([\s\S]*?)<\/script>/.exec(html) || [])[1] || '{}');
+      const order = parseInt((/<meta name="reel-order" content="(\d+)"/.exec(html) || [])[1], 10) || 99;
+      out.push({ id: d.name, name, order, loop: /<meta name="reel-loop" content="yes"/.test(html), hint: ((/<meta name="description" content="([^"]{1,200})"/.exec(html) || [])[1] || ''), fields });
+    } catch { /* not one */ }
+  }
+  return out.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+});
+/**
+ * An animation drawn with these words and colours: a ready-made one (template) or one already in the project (from,
+ * redrawn after its words changed). A new animation each time (the old one stays, for undo).
+ */
+handle('anim:make', async (token, jobId, opts) => {
+  const p = projectOf(token);
+  const o = opts && typeof opts === 'object' ? opts : {};
+  let page;
+  if (typeof o.template === 'string' && /^[a-z0-9-]{1,40}$/.test(o.template)) page = path.join(ANIM_LIB(), o.template, 'index.html');
+  else if (typeof o.from === 'string' && ANIM_ID.test(o.from)) {
+    const old = JSON.parse(await fs.promises.readFile(path.join(p.dir, 'Animations', o.from, 'animation.json'), 'utf8'));
+    if (typeof old.from !== 'string' || !/^[^/\\]{1,120}\.html?$/i.test(old.from)) throw new Error('That animation can’t be changed');
+    page = path.join(p.dir, 'Animations', o.from, 'scene', old.from);
+  } else throw new Error('Bad animation');
+  const fields = {};
+  for (const [k, v] of Object.entries(o.fields && typeof o.fields === 'object' ? o.fields : {})) if (/^[a-z][a-z0-9]{0,23}$/i.test(k) && typeof v === 'string') fields[k] = v.slice(0, 300);
+  const id = 'anim-' + crypto.randomBytes(6).toString('hex');
+  const dir = path.join(p.dir, 'Animations', id);
+  const job = { cancelled: false }; animJobs.set(String(jobId), job);
+  const progress = v => { if (win && !win.isDestroyed()) win.webContents.send('anim-progress', String(jobId), v); };
+  try {
+    const meta = await require('./engine/animrender').renderScene({ BrowserWindow, session }, page, dir, { fps: o.fps, job, progress, fields });
+    meta.id = id; if (o.template) meta.template = o.template;
+    await writeAtomic(path.join(dir, 'animation.json'), JSON.stringify(meta, null, 1));
+    return meta;
+  } catch (e) {
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    throw e;
+  } finally { animJobs.delete(String(jobId)); }
+});
+handle('anim:cancel', async jobId => { const j = animJobs.get(String(jobId)); if (j) j.cancelled = true; return true; });
+handle('faces:find', async (token, mediaFile, from, to) => {
+  const p = projectOf(token);
+  if (!validate.mediaName(mediaFile)) throw new Error('Bad media');
+  if (!audio.available()) throw new Error('Following faces needs Reel’s built-in helper, which didn’t build on this Mac.');
+  const a = Number.isFinite(from) ? Math.max(0, from) : 0, b = Number.isFinite(to) ? Math.max(0, to) : 0;
+  const src = path.join(mediaDir(p), path.basename(mediaFile));
+  const off = audio.onEvent(m => { if (m.type === 'facesProgress' && win && !win.isDestroyed()) win.webContents.send('faces-progress', m.value); });
+  try {
+    const r = await audio.faces(src, a, b, 5);
+    return Array.isArray(r.samples) ? r.samples : [];
+  } finally { off(); }
+});
 // Background removal: a person mask video rendered by the native helper (Apple Vision)
 handle('matte:make', async (token, mediaFile, quality) => {
   const p = projectOf(token);
@@ -1839,6 +2275,33 @@ handle('matte:make', async (token, mediaFile, quality) => {
     return { file: name, frames: r.frames };
   } finally { off(); }
 });
+// (1.19) Remove background on a still picture: its subject cut out (Apple Vision, on this Mac) as a new PNG beside it;
+// the original stays in the project, so the background can be put back
+// (1.20) refined: a box round the object to keep, the edge pinched in or spread out (px), lasso shapes kept or taken out
+function cutoutOpts(o) {
+  if (!o || typeof o !== 'object') return {};
+  const num = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : null);
+  const out = {};
+  if (Array.isArray(o.box) && o.box.length === 4 && o.box.every(v => num(v, -1, 2) != null)) out.box = o.box.map(v => num(v, 0, 1));
+  if (num(o.grow, -60, 60) != null) out.grow = num(o.grow, -60, 60);
+  const polys = a => (Array.isArray(a) ? a.slice(0, 32).map(p => (Array.isArray(p) ? p.slice(0, 4000).filter(q => Array.isArray(q) && q.length === 2 && num(q[0], -1, 2) != null && num(q[1], -1, 2) != null) : [])).filter(p => p.length >= 3) : []);
+  out.keep = polys(o.keep); out.remove = polys(o.remove);
+  return out;
+}
+handle('cutout:make', async (token, mediaFile, opts) => {
+  const p = projectOf(token);
+  if (!validate.mediaName(mediaFile)) throw new Error('Bad media');
+  if (!audio.available()) throw new Error('Remove background needs Reel’s built-in helper, which didn’t build on this Mac.');
+  const src = path.join(mediaDir(p), path.basename(mediaFile));
+  const stem = validate.fileStem(path.basename(mediaFile, path.extname(mediaFile))).slice(0, 60) || 'picture';
+  const name = await freeMediaName(p, `${stem} cut out.png`);
+  const dst = path.join(mediaDir(p), name);
+  try { await audio.cutout(src, dst, cutoutOpts(opts)); }
+  catch (e) { await fs.promises.rm(dst, { force: true }); throw e; }
+  const info = await probeMedia(dst);
+  if (!info || !info.width) { await fs.promises.rm(dst, { force: true }); throw new Error('the cut-out came out empty'); }
+  return { file: name, name: name.replace(/\.png$/, ''), ...info };
+});
 // A clean preview copy (a proxy made by macOS): for a recording the preview shows black or can't read to make its own
 // proxy. AVFoundation reads damaged or unusual files the preview can't. The original stays as it is; export uses it.
 handle('media:cleanProxy', async (token, mediaFile) => {
@@ -1853,7 +2316,8 @@ handle('media:cleanProxy', async (token, mediaFile) => {
   const r = await audio.conform(src, dst.replace(/\.mp4$/, ''), 'proxy', send);
   const info = await probeMedia(r.dst);
   if (!info || !info.width) { await fs.promises.rm(r.dst, { force: true }); throw new Error('the copy came out without a picture'); }
-  return { file: path.basename(r.dst), width: info.width, height: info.height, duration: info.duration };
+  // (1.16) a damaged recording rescued frame by frame: how much of it couldn't be read (skipped in the copy)
+  return { file: path.basename(r.dst), width: info.width, height: info.height, duration: info.duration, ...(r.rescued ? { rescued: true, skipped: Number(r.skipped) || 0 } : {}) };
 });
 // LUTs: copy a .cube file into the project so it travels with it
 handle('lut:import', async token => {
@@ -2064,7 +2528,7 @@ handle('ai:write', async req => {
 });
 
 // Per-app audio: mixer (SoundSource-style) and app list for recording (Loopback-style)
-handle('audio:available', async () => audio.available());
+handle('audio:available', async () => audio.perAppAvailable());
 handle('audio:list', async () => audio.list());
 handle('audio:set', async (key, rule) => { if (!validate.appKey(key)) throw new Error('Bad app'); await audio.set(key, validate.audioRule(rule)); return true; });
 handle('audio:reset', async () => audio.resetAll());
@@ -2347,7 +2811,6 @@ function buildMenu() {
       { label: 'Put Sound Back in Sync', click: m('resync') },
       { label: 'Check & Repair Project…', click: m('repair') },
       { label: 'Check Spelling…', click: m('spelling') },
-      { label: 'Teach Reel Your Ums…', click: m('teach-ums') },
       { label: 'Find Clap Markers…', click: m('find-claps') },
       { type: 'separator' },
       { label: 'Mark In  (I)', click: m('mark-in') },
@@ -2414,6 +2877,22 @@ function buildMenu() {
       { label: 'Clone My Voice from the Selected Clip…', click: m('clone-voice') },
       { label: 'Callout', accelerator: 'Command+Shift+C', click: m('insert-callout') },
       { label: 'Arrow / Shape', click: m('insert-shape') },
+      { type: 'separator' },
+      { label: 'Versus Video (A vs B: rounds, scoreboard, winner)…', click: m('versus') },
+      { label: 'Line Up Versus Graphics & Sounds', click: m('versus-reline') },
+      { label: 'Step / Chapter / Part Here…', click: m('part-here') },
+      { label: 'Insert (Tips, Ratings, Replay, Countdown…)…', click: m('insert-story') },
+      { label: 'What You’ll Need (Items List)…', click: m('story-items') },
+      { label: 'Versus Round Here (ROUND splash, who won, scoreboard)…', click: m('versus-round') },
+      { label: 'Line Up the Versus Video (everything back in place)', click: m('versus-lineup') },
+      { label: 'Join Versus Videos into One', click: m('versus-join') },
+      { label: 'Clear All Versus Graphics…', click: m('versus-clear') },
+      { label: 'Hype: Calm', click: m('hype-calm') },
+      { label: 'Hype: Lively', click: m('hype-lively') },
+      { label: 'Hype: Hype', click: m('hype-hype') },
+      { label: 'Versus Look: Arcade (all versus graphics)', click: m('versus-arcade') },
+      { label: 'Versus Look: Clean (all versus graphics)', click: m('versus-clean') },
+      { label: 'Animation from a File…', click: m('import-animation') },
     ] },
     { label: 'View', submenu: [
       { label: 'Light / Dark', accelerator: 'Command+Shift+L', click: m('toggle-theme') },
@@ -2437,7 +2916,7 @@ function buildMenu() {
       { type: 'separator' }, { role: 'togglefullscreen' },
     ] },
     { role: 'windowMenu' },
-    { label: 'Help', submenu: [{ label: 'Search Help…', click: m('help-search') }, { label: 'How ProtoArt Reel Works', click: m('about') }, { label: 'Troubleshooting…', click: m('troubleshoot') }] },
+    { label: 'Help', submenu: [{ label: 'Find a Command…', accelerator: 'Command+F', click: m('find-command') }, { label: 'Search Help…', click: m('help-search') }, { label: 'How ProtoArt Reel Works', click: m('about') }, { label: 'Troubleshooting…', click: m('troubleshoot') }] },
   ]);
   applyShortcuts(tpl);
   const menu = Menu.buildFromTemplate(tpl);
@@ -2515,7 +2994,20 @@ function createWindow() {
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.webContents.on('will-redirect', e => e.preventDefault());
   win.webContents.on('will-attach-webview', e => e.preventDefault());
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // (1.12) the editor's own panels in windows of their own (Settings): a blank page the editor draws into, over
+  // Reel's window but free to move anywhere. Nothing else opens (no web pages, no other addresses).
+  win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (url !== 'about:blank' || !/^reel-panel-[a-z]{1,20}$/.test(frameName || '')) return { action: 'deny' };
+    return { action: 'allow', overrideBrowserWindowOptions: {
+      parent: win, minWidth: 640, minHeight: 420, backgroundColor: '#1b1b1d', title: 'ProtoArt Reel', fullscreenable: false,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false },
+    } };
+  });
+  win.webContents.on('did-create-window', child => {
+    child.webContents.on('will-navigate', e => e.preventDefault());
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    child.setMenuBarVisibility?.(false);
+  });
   win.on('close', e => {
     if (recording.active) { e.preventDefault(); sendMenu('stop-recording'); return; }
     if (!win.isDocumentEdited()) return;

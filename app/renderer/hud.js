@@ -24,6 +24,7 @@ const markBtn = document.getElementById('mark');
 markBtn.addEventListener('click', () => window.hud.mark());
 window.hud.onMarked(n => {
   markBtn.querySelector('.lbl').textContent = n ? `MARK ${n}` : 'MARK';
+  showPart(n);
   if (!n) return;
   markBtn.classList.remove('flash'); void markBtn.offsetWidth; markBtn.classList.add('flash');
 });
@@ -66,4 +67,34 @@ window.hud.onLevel(v => {
   leds.forEach((l, i) => l.classList.toggle('on', i < shown));
   if (db > -50 || paused) heard = Date.now();
   document.body.classList.toggle('quiet', Date.now() - heard > 10000);
+});
+
+// (1.23) the plan: which part you're on (each MARK moves to the next), and for a versus video who won it
+let plan = null;
+const won = [];
+function showPart(n) {
+  if (!plan) return;
+  const i = n; // (past the plan's last part: numbered on)
+  const name = plan.parts[i] ?? `${plan.title} ${i + 1}`;
+  document.getElementById('part').textContent = `${plan.title} ${i + 1} · ${name}`.toUpperCase();
+  const nx = plan.parts[i + 1];
+  document.getElementById('next').textContent = nx ? `MARK when “${nx}” starts` : 'STOP when you’re done';
+  const picks = document.getElementById('picks');
+  picks.replaceChildren(...[['a', plan.sides[0]], ['b', plan.sides[1]], ['tie', 'TIE']].map(([w, label]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = label; b.title = `${label} won ${plan.title.toLowerCase()} ${i + 1}`;
+    if (won[i] === w) b.classList.add('on');
+    b.addEventListener('click', () => { won[i] = won[i] === w ? null : w; window.hud.won(i, won[i]); showPart(n); });
+    return b;
+  }));
+}
+let marks = 0;
+window.hud.onMarked(n => { marks = n; });
+window.hud.onPlan(p => {
+  plan = p && Array.isArray(p.parts) && p.parts.length ? p : null;
+  document.body.classList.toggle('has-plan', !!plan);
+  document.body.classList.toggle('vs', !!plan?.versus);
+  document.getElementById('plan').hidden = !plan;
+  won.length = 0;
+  showPart(marks);
 });

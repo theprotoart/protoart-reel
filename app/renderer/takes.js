@@ -55,7 +55,10 @@ export function openTakes(app) {
       el('b', { text: 'Messed up a line? ' }),
       'Clap three times (or press ⌥⇧⌘M / MARK on the recording panel), pause, and say it again. Reel splits the recording at each clap into takes. The take before a clap is marked DROP; the last one is kept. Listen, switch any of them, then remove the dropped ones.'),
     list,
-    el('div', { class: 'takes-foot' }, findBtn, removeBtn));
+    el('div', { class: 'takes-foot' }, findBtn,
+      // (1.12) the marks as plain splices: every piece on its own, nothing dropped
+      el('button', { class: 'hw', text: '✂ SPLICE AT MARKS', title: 'Splice the recording at every ◆ Mark and ✂ Clap marker, so each piece is a clip of its own to move, delete or keep. Nothing is removed. ⌘Z takes the splices back.', onclick: () => app.spliceAtMarkers('marks') }),
+      removeBtn));
   document.body.append(root);
   dragBy(root, root.querySelector('.vo-head'));
   let sig = '';

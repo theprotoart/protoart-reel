@@ -3,25 +3,36 @@
 # Builds a fresh app, checks it, and packs it with an Applications shortcut.
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
+LEGACY=0; for a in "$@"; do [ "$a" = "--older-macs" ] && LEGACY=1; done
 APP_NAME="ProtoArt Reel"
 APP="$ROOT/$APP_NAME.app"
 VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/package.json" | head -1)"
 mkdir -p "$ROOT/dist"
 DMG="$ROOT/dist/ProtoArt-Reel-${VERSION}.dmg"
 LOG="$ROOT/dist/dmg-log.txt"
+BUILD_ARGS="--no-open"
+if [ "$LEGACY" = 1 ]; then
+  # (Make DMG for older Macs.command) Intel Macs on macOS 12 Monterey or 13 Ventura
+  APP="$ROOT/dist/older-macs/$APP_NAME.app"
+  DMG="$ROOT/dist/ProtoArt-Reel-${VERSION}-Intel-macOS12.dmg"
+  LOG="$ROOT/dist/dmg-log-older-macs.txt"
+  BUILD_ARGS="--no-open --older-macs"
+fi
 exec > >(tee "$LOG") 2>&1
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf '\nSTATUS: FAILED (%s)\n' "$*"; read -r -p "Press Return to close this window." _; exit 1; }
 
 step "Running tests"
 if command -v node >/dev/null 2>&1; then
-  node --test "$ROOT"/tests/*.test.mjs >/dev/null 2>&1 && echo "All tests passed." || fail "tests failed (run: npm test)"
+  # (1.19) the full output kept in test-log.txt, and the failing tests named here
+  if node --test "$ROOT"/tests/*.test.mjs > "$ROOT/test-log.txt" 2>&1; then echo "All tests passed."
+  else grep -E "^not ok|^# (pass|fail)" "$ROOT/test-log.txt" | head -20; fail "tests failed (the details are in test-log.txt)"; fi
 else
   fail "Node.js is needed to run the tests"
 fi
 
 step "Building a fresh copy of the app"
-bash "$ROOT/Build ProtoArt Reel.command" --no-open < /dev/null || fail "the build didn't finish"
+bash "$ROOT/Build ProtoArt Reel.command" $BUILD_ARGS < /dev/null || fail "the build didn't finish"
 [ -d "$APP" ] || fail "the build didn't produce $APP_NAME.app"
 
 step "Checking it"
@@ -109,6 +120,14 @@ FEEDBACK
 Tell me what confused you, what broke, and what you wished it did. Screenshots help a lot,
 and for a crash or a stuck recording, mention what you clicked just before.
 TXT
+if [ "$LEGACY" = 1 ]; then
+  # the older-Macs edition's own requirements, in place of the Apple silicon line
+  /usr/bin/sed -i '' 's/^- Needs a Mac with Apple silicon.*$/- THIS COPY IS FOR INTEL MACS on macOS 12 (Monterey) or newer. On macOS 12 it records the screen\
+  and your microphone; recording the sound your Mac plays needs macOS 13 (Ventura). Recording or\
+  mixing one app'"'"'s sound needs macOS 14.2. The AI tools (isolate a sound, Kitten voices,\
+  word-for-word speech, AI pictures) need an Apple silicon Mac; their buttons say so./' "$STAGE/Read Me First.txt"
+  /usr/bin/sed -i '' 's/^ProtoArt Reel — test build for friends$/ProtoArt Reel — test build for friends (Intel Macs, macOS 12+)/' "$STAGE/Read Me First.txt"
+fi
 rm -f "$DMG"
 
 # The window friends see when they open the DMG: the app on the left, an amber arrow, Applications on the right,

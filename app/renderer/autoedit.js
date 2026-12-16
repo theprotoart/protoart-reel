@@ -17,7 +17,6 @@ import { pickHighlights, chapters, sentences } from './lib/highlight.js';
 import { FORMATS } from './lib/reframe.js';
 import { analyse } from './autozoom.js';
 import { timelineWords, speechClips, LANGS } from './transcript.js';
-import { umModel, findYourUms } from './umvoice.js';
 import { masterOf } from './master-ui.js';
 import { PACKS, autoTransitions } from './fxlibrary.js';
 import { planCallouts, placeCallouts } from './callouts.js';
@@ -25,6 +24,8 @@ import { clapsOnTimeline } from './clapscan.js';
 import { placeClapNotes } from './clapnotes.js';
 import { writerReady, nameChapters } from './writer.js';
 import { allChains, chainById, applyChain } from './lib/chainpresets.js';
+import { CHAR_LEVELS, CHAR_SIDES } from './lib/characters.js';
+import { autoCharacter } from './characters.js';
 
 export const RECIPES = {
   tiktok: {
@@ -101,6 +102,8 @@ const recipeDefaults = r => ({
   claps: r.claps || 'off', voice: r.voice || 'none', noteSpeech: 'keep',
   talk: r.talk || 'off', talkLook: r.talkLook || 'green',
   bleep: r.bleep || 'off',
+  character: 'off', // (1.12) the ☺ CHARACTER poses, following what's said
+  charSide: 'right', // …standing at the bottom left, in the middle, or right
 });
 /**
  * The parts to work on: the sections added with X (each an In–Out), plus the current In–Out if it isn't one of
@@ -152,7 +155,7 @@ export function openAutoEdit(app) {
   voiceSel.addEventListener('change', () => { o.voice = voiceSel.value; draw(); });
   // the parts of the video to use: sections (X) and the current In–Out
   const regionRow = el('div', { class: 'ae-parts' });
-  // REDO ONLY: make just some parts of an edit again (the zooms, the ums with newly taught words…), the rest kept
+  // REDO ONLY: make just some parts of an edit again (the zooms, the ums…), the rest kept
   let redoOn = false, body = null;
   const redoParts = new Set(Array.isArray(p.redoParts) && p.redoParts.length ? p.redoParts : ['zoom']);
   const redoCb = el('input', { type: 'checkbox' });
@@ -189,6 +192,7 @@ export function openAutoEdit(app) {
   const fitRow = el('div', { class: 'row ae-row' }, el('label', { text: 'Fill the frame' }), seg('fit', FIT_LEVELS));
   const noteRow = el('div', { class: 'row ae-row', title: 'Clap, then say what should be on screen (“Ingredients: two eggs, a cup of flour and a pinch of salt”). Each clap becomes a note card with what you said, as a list you can edit.' },
     el('label', { text: 'Notes' }), seg('noteSpeech', NOTE_SPEECH));
+  const charSideRow = el('div', { class: 'row ae-row', title: 'Where the character stands. You can still drag it anywhere afterwards, and each pose you change keeps its place.' }, el('label', { text: 'Character stands' }), seg('charSide', CHAR_SIDES));
   const loadRecipe = () => {
     o = { ...recipeDefaults(RECIPES[id]), ...(p.custom?.[id] || {}) };
     if (!SFX_LEVELS[o.sfx]) o.sfx = o.sounds === false ? 'off' : o.sounds ? 'normal' : recipeDefaults(RECIPES[id]).sfx; // settings saved by 1.4.6–1.4.7
@@ -210,6 +214,8 @@ export function openAutoEdit(app) {
     for (const [k, box] of Object.entries(segs)) for (const b of box.children) b.classList.toggle('on', b.dataset.v === o[k]);
     fitRow.style.display = r.format ? '' : 'none';
     noteRow.style.display = o.claps === 'notes' ? '' : 'none';
+    charSideRow.style.display = (o.character || 'off') === 'off' ? 'none' : '';
+    if (!CHAR_SIDES[o.charSide]) o.charSide = 'right';
     if (!NOTE_SPEECH[o.noteSpeech]) o.noteSpeech = 'keep';
     packSel.value = o.pack; packSel.disabled = o.trans === 'off';
     keepSpedCb.checked = o.keepSped !== false; keepSpedBox.style.opacity = o.clean === 'off' ? 0.45 : 1; keepSpedCb.disabled = o.clean === 'off';
@@ -227,7 +233,7 @@ export function openAutoEdit(app) {
       O.claps === 'cut' ? 'Find clap signals and cut them out (each leaves a take marker)' : O.claps === 'markers' ? 'Find clap signals and mark them' : O.claps === 'notes' ? `Find clap signals, cut them out, and put what you say after each one on screen as a note card${O.noteSpeech === 'cut' ? ' (the spoken note is cut, so it only shows as text)' : ''}` : null,
       'Listen to the speech (on this Mac)',
       r.highlights ? (many && r.highlights === 1 ? `Pick the best moments${within}, about ${len} s in all, and join them in order` : `Pick the best ${many && r.highlights > 1 ? 'moment from each part (a short each)' : r.highlights > 1 ? `${r.highlights} moments` : 'moment'} of about ${len} s${many ? '' : within}, starting on a strong line`) : (many ? 'Join the parts in order' : null),
-      O.clean !== 'off' ? (O.clean === 'tight' ? 'Cut ums and dead air (tight)' : 'Cut ums and tighten long pauses') + (redoOn ? ', with every word you’ve taught Reel so far' : '') + (O.keepSped !== false ? ', leaving sped-up clips whole' : '') : null,
+      O.clean !== 'off' ? (O.clean === 'tight' ? 'Cut ums and dead air (tight)' : 'Cut ums and tighten long pauses') + '' + (O.keepSped !== false ? ', leaving sped-up clips whole' : '') : null,
       f ? `Reframe to ${f.w} × ${f.h}${{ blur: ' (whole picture on a blurred copy)', zoom: ' (whole picture on a zoomed copy)', bars: ' (whole picture, black bars)' }[O.fit] || ', cropped, following the action'}` : null,
       O.zoom !== 'off' ? `Smart Zoom, ${ZOOM_LEVELS[O.zoom][0].toLowerCase()}: ${{ punchy: 'quick push-ins and push-outs', follow: 'following the action', kenburns: 'slow Ken Burns drifts' }[O.motion || 'follow']}` : null,
       O.trans !== 'off' ? `${PACKS[O.pack].name} transitions${O.variety === 'wild' ? ', any kind' : O.variety === 'same' ? '' : ', mixed up'}, ${TRANS_LEVELS[O.trans][0].toLowerCase()} (about one every ${transGap(O.trans, !!r.highlights)} s at most)` : null,
@@ -237,6 +243,7 @@ export function openAutoEdit(app) {
       O.volume === 'even' ? 'Even out the volume: an Auto Level on each track with sound (quiet parts up, loud parts down)' : null,
       (O.gfx || 'off') !== 'off' && !['keywords', 'both'].includes(O.talk) ? `Put the punchy lines on screen as ${{ bold: 'bold kinetic titles (slam, smear, slice), with starbursts and light streaks', clean: 'clean titles with pill, serif and highlighted words', tech: 'tech titles (neon, glitch) with light streaks', mix: 'a mix of every kinetic look (slam, smear, neon, slice, shatter, pills…), with starbursts, light streaks and charts' }[O.gfxLook || 'mix']}, ${O.gfx === 'lots' ? 'often' : 'now and then'}; a chart for a percentage` : null,
       (O.talk || 'off') !== 'off' ? `Talking text: ${{ spoken: 'what you say along the bottom, each word lighting up as you say it', keywords: 'the key words popping up big in the middle (questions, numbers, tips), with an emoji now and then', both: 'what you say along the bottom (each word lighting up as you say it), and the key words popping up big in the middle with an emoji now and then' }[O.talk]}` : null,
+      (O.character || 'off') !== 'off' && O.character !== 'keep' ? `Your character (☺ CHARACTER) ${{ left: 'in the bottom-left corner', center: 'at the bottom in the middle' }[O.charSide] || 'in the bottom-right corner'}, changing pose ${O.character === 'lively' ? 'every few seconds' : 'with each sentence or two'} to fit what you say: pointing at the screen at “look here”, counting at “step two”, surprised at “wow”, waving hello and goodbye` : null,
       (O.cta || 'off') !== 'off' ? (r.format ? 'A Follow call-out near the end' : `Like · Subscribe · Bell and comment call-outs between sentences${O.cta === 'end' ? ', and an end screen' : ''}`) : null,
       (O.bleep || 'off') !== 'off' ? `${O.bleep === 'mute' ? 'Mute' : 'Bleep'} the swearing (${bleepPrefs().level === 'all' ? 'mild words too' : 'swear words and slurs'}; AUDIO ▾ › Bleep swearing… sets the words); captions show it starred` : null,
       r.chapters ? 'Chapters as markers (they go in the export notes)' : null,
@@ -277,6 +284,8 @@ export function openAutoEdit(app) {
         row('Graphics', seg('gfx', GFX_LEVELS)),
         row('Graphics look', seg('gfxLook', GFX_LOOKS)),
         row('Call-outs', seg('cta', CTA_LEVELS)),
+        row('Character', seg('character', CHAR_LEVELS)),
+        charSideRow,
         row('Swearing', seg('bleep', BLEEP_LEVELS)),
         row('Language', lang),
         el('button', { class: 'mini ae-reset', text: 'Back to this recipe’s settings', onclick: () => { o = recipeDefaults(RECIPES[id]); draw(); } })),
@@ -295,8 +304,8 @@ export function openAutoEdit(app) {
 /** Runs a recipe on the open project. */
 /** The parts of an edit Auto Edit can redo on their own (REDO ONLY): each one's setting, and what it's called. */
 export const REDO_PARTS = [
-  ['zoom', 'Zooms & motion'], ['clean', 'Ums & dead air (with the words you’ve taught since)'], ['trans', 'Transitions & their sounds'],
-  ['captions', 'Captions'], ['talk', 'Talking text'], ['gfx', 'Graphics'], ['cta', 'Call-outs'], ['voice', 'Voice & volume'], ['bleep', 'Bleeps (swearing)'],
+  ['zoom', 'Zooms & motion'], ['clean', 'Ums & dead air'], ['trans', 'Transitions & their sounds'],
+  ['captions', 'Captions'], ['talk', 'Talking text'], ['gfx', 'Graphics'], ['cta', 'Call-outs'], ['character', 'Character poses'], ['voice', 'Voice & volume'], ['bleep', 'Bleeps (swearing)'],
 ];
 /**
  * REDO ONLY: the settings for redoing just these parts of an edit already made. The rest is left alone, and so is
@@ -313,6 +322,7 @@ export function redoSettings(r, o, parts) {
   if (!want.has('gfx')) oo.gfx = 'off';
   if (!want.has('cta')) oo.cta = 'off';
   if (!want.has('bleep')) oo.bleep = 'off';
+  if (!want.has('character')) oo.character = 'keep';
   if (!want.has('voice')) { oo.voice = 'none'; oo.volume = 'off'; }
   return { r: { ...r, highlights: 0, format: null, chapters: false }, o: oo };
 }
@@ -493,17 +503,8 @@ export async function runAutoEdit(app, recipeId, o) {
     if (o.clean !== 'off' && words.length) {
       step('Cutting ums and dead air');
       const fillers = fillerRanges(words);
-      app.deck?.tally(fillers.length, 'filler words found by Auto Edit', { done: !umModel() });
+      app.deck?.tally(fillers.length, 'filler words found by Auto Edit', { done: true });
       let ranges = [...fillers, ...pauseRanges(words, o.clean === 'tight' ? { longer: 0.45, keep: 0.2 } : { longer: 0.9, keep: 0.35 })];
-      // the ums you taught Reel (🎙 in UMS): found in your voice, including the ones speech recognition didn't write
-      // down; only the sure matches are cut here
-      if (umModel()) {
-        try {
-          const yours = (await findYourUms(app, speechClips(app.doc, ''), t => { what.textContent = t; })).filter(y => y.sure); // everything you taught Reel: ums, uhs and your own sounds (breaths, sneezes…)
-          if (yours.length) { ranges.push(...yours.map(y => ({ t: y.t, end: y.end }))); report.push(`${yours.length} of your ums found by ear`); }
-          app.deck?.tally(fillers.length + yours.length, 'filler words found by Auto Edit');
-        } catch { app.deck?.tally(fillers.length, 'filler words found by Auto Edit'); /* listening for them failed: the words are still used */ }
-      }
       // sped-up clips (time-lapses, fast-forwards) are quiet on purpose: they stay whole
       if (o.keepSped !== false) {
         const sped = app.doc.clips.filter(c => c.type === 'media' && !c.disabled && (c.speed || 1) !== 1).map(c => [c.start, c.start + c.duration]);
@@ -614,6 +615,12 @@ export async function runAutoEdit(app, recipeId, o) {
       if (n) report.push(`${n} motion graphic${n === 1 ? '' : 's'}`);
     }
 
+    // 7⅛ · the character: poses through the video, following what's said ('keep': a redo that leaves them)
+    if ((o.character || 'off') !== 'keep' && !only && (o.character !== 'off' || app.doc.clips.some(c => c.autoChar))) {
+      if (o.character !== 'off') step('Posing your character');
+      const n = await autoCharacter(app, words, o.character || 'off', CHAR_SIDES[o.charSide] ? o.charSide : 'right');
+      if (n) report.push(`${n} character pose${n === 1 ? '' : 's'}`);
+    }
     // 7 · chapters
     // 7¼ · call-outs: reminders between sentences (and an end screen), on their own track
     if ((o.cta || 'off') !== 'off' && !only) {

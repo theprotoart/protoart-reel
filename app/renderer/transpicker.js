@@ -20,7 +20,7 @@ export const transName = t => NAME[t] || String(t || '').replace(/-/g, ' ').repl
 
 const visual = (doc, c) => c.type !== 'media' || (!c.audioOnly && mediaById(doc, c.media)?.kind !== 'audio');
 /** Every cut in the edit where two pictures meet: [[a, b], …]. */
-export function allCuts(doc) { return doc.tracks.flatMap(t => cutsOn(doc, t.id)).filter(([a, b]) => visual(doc, a) && visual(doc, b)); }
+export function allCuts(doc) { return doc.tracks.filter(t => !t.character).flatMap(t => cutsOn(doc, t.id)).filter(([a, b]) => visual(doc, a) && visual(doc, b)); } // (1.12: not between character poses)
 /** The cut nearest the selected clip (its end, else its start), or null. */
 function cutForSelection(app) {
   const doc = app.doc, sel = doc.clips.find(c => app.selection.clips.includes(c.id));
@@ -47,7 +47,7 @@ export function openTransitions(app, cut = null) {
   const durVal = el('span', { class: 'val' });
   const durIn = el('input', { type: 'range', min: 0.2, max: 2, step: 0.05, value: dur });
   durIn.addEventListener('input', () => { dur = Number(durIn.value); durVal.textContent = dur.toFixed(2) + ' s'; });
-  durIn.addEventListener('change', () => { const c = scope === 'all' ? allType : cur(); if (c && c !== 'none') apply(c); });
+  durIn.addEventListener('change', () => { const c = scope === 'all' || scope === 'track' ? allType : cur(); if (c && c !== 'none') apply(c); });
   const grid = el('div', { class: 'tp-grid' });
   const none = el('div', { class: 'pl-tile tp-none', title: 'No transition: a straight cut' }, el('div', { class: 'tp-none-in', text: 'NONE' }), el('div', { class: 'pl-name', text: 'Cut' }));
   none.addEventListener('click', () => apply('none'));
@@ -59,24 +59,33 @@ export function openTransitions(app, cut = null) {
     return t;
   }));
 
+  // (1.23) the track the picked cut (or the selected clip) is on: ON THIS TRACK puts a transition on its cuts only
+  const trackId = () => get()?.[0]?.track || app.doc.clips.find(c => app.selection.clips.includes(c.id))?.track || null;
+  const trackCuts = d => { const t = trackId(); return t ? cutsOn(d, t).filter(([a, b]) => visual(d, a) && visual(d, b)) : []; };
+  const trackName = () => { const t = app.doc.tracks.find(k => k.id === trackId()); return t ? (t.name || 'this track') : 'this track'; };
   const drawWhere = () => {
     const p = get();
     if (p && p[0] && p[1]) where.textContent = `Between “${p[0].name || mediaById(app.doc, p[0].media)?.name || 'clip'}” and “${p[1].name || mediaById(app.doc, p[1].media)?.name || 'clip'}” at ${fmt(clipEnd(p[0]))}. Click a transition to put it there; hover to preview it.`;
     else where.textContent = allCuts(app.doc).length ? 'No cut picked: click a transition to put it on every cut (or click a ⧓ on the timeline to pick one cut).' : 'Transitions go between two clips. Split a clip where you want one (put the playhead there and press SPLICE / S), then click the ⧓ that appears on the cut.';
     const n = allCuts(app.doc).length;
     if (scope === 'all') where.textContent = n ? `Every cut in the edit (${n}): click a transition to put it on all of them, or NONE (Cut) to take every transition off.` : where.textContent;
+    const nt = trackCuts(app.doc).length;
+    if (scope === 'track') where.textContent = nt ? `Every cut on ${trackName()} (${nt}): click a transition to put it on all of them, or NONE (Cut) to take them off. Other tracks stay as they are.` : 'No cuts on this track.';
     oneBtn.disabled = !(p && p[0] && p[1]);
-    oneBtn.classList.toggle('on', scope === 'one'); allBtn.classList.toggle('on', scope === 'all');
+    trackBtn.disabled = !nt; trackBtn.textContent = `THIS TRACK (${nt})`;
+    oneBtn.classList.toggle('on', scope === 'one'); allBtn.classList.toggle('on', scope === 'all'); trackBtn.classList.toggle('on', scope === 'track');
     allBtn.textContent = `EVERY CUT (${n})`;
-    const c = scope === 'all' ? allType : cur();
+    const c = scope === 'all' || scope === 'track' ? allType : cur();
     for (const t of grid.children) t.classList.toggle('on', (t.dataset.id || 'none') === c || (t === none && c === 'none'));
     durVal.textContent = dur.toFixed(2) + ' s';
   };
   const oneBtn = el('button', { type: 'button', text: 'THIS CUT', title: 'A click puts the transition only on the cut you picked (click a ⧓ on the timeline to pick another)' });
   const allBtn = el('button', { type: 'button', text: 'EVERY CUT', title: 'A click puts the transition on every cut in the edit (NONE takes them all off)' });
+  const trackBtn = el('button', { type: 'button', text: 'THIS TRACK', title: 'A click puts the transition on every cut on the track you picked a cut (or a clip) on; the other tracks stay as they are' });
   oneBtn.addEventListener('click', () => { scope = 'one'; drawWhere(); });
+  trackBtn.addEventListener('click', () => { scope = 'track'; allType = null; drawWhere(); });
   allBtn.addEventListener('click', () => { scope = 'all'; drawWhere(); });
-  const scopeRow = el('div', { class: 'row tp-scope' }, el('label', { text: 'Apply to' }), el('div', { class: 'seg tp-scope-seg' }, oneBtn, allBtn));
+  const scopeRow = el('div', { class: 'row tp-scope' }, el('label', { text: 'Apply to' }), el('div', { class: 'seg tp-scope-seg' }, oneBtn, trackBtn, allBtn));
   const apply = type => {
     const p = get();
     if (scope === 'one' && p && p[0] && p[1]) {
@@ -86,8 +95,16 @@ export function openTransitions(app, cut = null) {
         else { applyCut(a, b, type, dur); delete b.hardCut; }
       });
       toast(type === 'none' ? 'Transition removed: a straight cut.' : `${NAME[type] || type} on that cut.`, 2000);
-    } else applyAll(type);
+    } else if (scope === 'track') applyTrack(type);
+    else applyAll(type);
     drawWhere();
+  };
+  const applyTrack = type => {
+    const n = trackCuts(app.doc).length, name = trackName();
+    if (!n) { toast('No cuts on this track yet.', 3000); return; }
+    allType = type;
+    app.commit(d => { for (const [a, b] of trackCuts(d)) { if (type === 'none') straight(a, b); else { applyCut(a, b, type, dur); delete b.hardCut; } } });
+    toast(type === 'none' ? `Removed the transitions from the ${n} cuts on ${name}.` : `${NAME[type] || type} on the ${n} cuts on ${name}.`, 2500);
   };
   const applyAll = type => {
     const n = allCuts(app.doc).length;

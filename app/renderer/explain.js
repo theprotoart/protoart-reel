@@ -4,7 +4,7 @@
 import { el } from './ui.js';
 
 /** Fuller descriptions for the main controls: [name, what it does]. Keyed by CSS selector. */
-const HELP = {
+export const HELP = {
   '#btn-record': ['Record', 'Start a new recording: your screen or one window, your camera, your microphone, and the sound of your Mac or of single apps. With a project open, the new recording is added to it.'],
   '#btn-sound': ['Mixer', 'A channel strip for every timeline track (level, pan, mute, solo, EQ and effects), your microphone input, Reel’s monitor output, and a page for each Mac app’s sound.'],
   '#btn-spectral': ['Spectral', 'Opens the spectral editor on the selected clip’s sound: paint out noises, de-noise, de-click, de-ess, de-bark and repair.'],
@@ -37,6 +37,7 @@ const HELP = {
   '[data-cmd=split]': ['Splice', 'Cut the selected clips (or all clips) in two at the playhead, like a razor blade on tape (S).'],
   '[data-cmd=delete]': ['Delete', 'Remove the selected clips and leave a gap (⌫).'],
   '[data-cmd=ripple-delete]': ['Ripple delete', 'Remove the selected clips and slide everything after them left to close the gap (⇧⌫).'],
+  '.vs-round-key': ['VS Round', 'The clip you selected, or the section at the playhead, becomes a round of your versus video: ROUND splash, who won, the energy bars and the results.'],
   '#btn-insert': ['Insert', 'Add text, titles, callouts, arrows and boxes, drawings, captions, speech from text, zoom & pan actions, snapbacks or markers at the playhead.'],
   '[data-cmd=zoom-max]': ['Max zoom in', 'Zooms the timeline all the way in around the playhead, so you can trim single frames. Click again to go back to where you were. FIT ALL is the opposite.'],
   '[data-cmd=voice-over]': ['Voice over', 'Record narration while the edit plays from the playhead; the take lands on a Voice-over track right where you said it. PUNCH IN re-records only between In (I) and Out (O), with a pre-roll so you can match your delivery, and crossfades the new piece in. Every take stays in the media list; ⌘Z brings the old one back.'],

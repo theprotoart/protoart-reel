@@ -86,7 +86,18 @@ function snapshotIn(hub, repo, notes) {
   const ok = full => {
     let files;
     try { files = fs.readdirSync(full); } catch (e) { notes.push(`${full}: ${why(e)}`); return false; }
-    if (files.some(f => f.endsWith('.safetensors') || f === 'config.json' || f === 'model_index.json')) return true;
+    // (1.19) a model split into parts needs every part; a config with no weights yet is a download cut short, not a
+    // model (Hugging Face writes the small files first)
+    if (files.includes('model.safetensors.index.json')) {
+      try {
+        const parts = new Set(Object.values(JSON.parse(fs.readFileSync(path.join(full, 'model.safetensors.index.json'), 'utf8')).weight_map || {}));
+        const missing = [...parts].filter(f => !exists(path.join(full, f)));
+        if (parts.size && !missing.length) return true;
+        notes.push(`${full}: ${missing.length} of ${parts.size} parts not downloaded`);
+        return false;
+      } catch (e) { notes.push(`${full}: ${why(e)}`); return false; }
+    }
+    if (files.some(f => f.endsWith('.safetensors') && exists(path.join(full, f))) || files.includes('model_index.json')) return true;
     if (files.includes('mflux_model_config.json') || files.includes('manifest.json') || files.includes('transformer')) {
       return weights(path.join(full, 'transformer')) || files.some(f => !f.includes('.') && weights(path.join(full, f)));
     }
@@ -118,6 +129,8 @@ function mlxPython() {
 function safeReal(p) { try { return fs.realpathSync(p); } catch { return '/nonexistent'; } }
 
 function textPython() {
+  // (1.19) the downloader's tests use a stand-in Python, even on a Mac where Protoart Studio is installed
+  if (process.env.NODE_TEST_CONTEXT && process.env.REEL_TEST_TEXT_PYTHON) return process.env.REEL_TEST_TEXT_PYTHON;
   const candidates = [
     '/Applications/Protoart Studio.app/Contents/Resources/python/bin/python3',
     path.join(HOME, 'Applications', 'Protoart Studio.app', 'Contents', 'Resources', 'python', 'bin', 'python3'),
@@ -156,6 +169,11 @@ function loraPath(name, engine = 'ernie') {
 }
 
 function status() {
+  // (the picture engines run on Apple silicon's graphics only)
+  if (process.arch !== 'arm64' && !process.env.NODE_TEST_CONTEXT) {
+    const reason = 'AI pictures need a Mac with Apple silicon (M1 or newer).';
+    return { ernie: { ready: false, reason }, flux: { ready: false, canSetup: false, setting: false, reason }, text: { ready: false, reason: 'Simple prompt suggestions are used on this Mac.' }, lowRam: os.totalmem() < 20 * 1024 ** 3 };
+  }
   const py = mlxPython(), model = snapshot(ERNIE_REPO);
   const tpy = textPython(), qwen = QWEN_REPOS.map(snapshot).find(Boolean);
   return {
@@ -397,7 +415,7 @@ const WRITER_MODELS = {
   medium: { repo: 'Qwen/Qwen2.5-3B-Instruct', label: 'Qwen 2.5 · 3B (better)', gb: 6.2, minRamGb: 16 },
   large: { repo: 'Qwen/Qwen2.5-7B-Instruct', label: 'Qwen 2.5 · 7B (best)', gb: 15.3, minRamGb: 32 },
 };
-const ramGb = () => Math.round(os.totalmem() / 1024 ** 3);
+const ramGb = () => (process.env.NODE_TEST_CONTEXT && Number(process.env.REEL_TEST_RAM_GB)) || Math.round(os.totalmem() / 1024 ** 3);
 function writerStatus() {
   const py = textPython(), ram = ramGb();
   const models = {};
@@ -414,8 +432,8 @@ async function setupWriter(key, onEvent) {
   const st = writerStatus();
   if (!st.python) throw new Error(st.reason);
   if (!st.models[key].allowed) throw new Error(st.models[key].reason);
+  if (writerJob) throw new Error('Already downloading a writer model.'); // (1.19) before "ready": a download under way has its small files first
   if (st.models[key].ready) return { ok: true };
-  if (writerJob) throw new Error('Already downloading a writer model.');
   const free = await fs.promises.statfs(os.homedir()).then(x => x.bavail * x.bsize).catch(() => Infinity);
   if (free < m.gb * 1.2e9) throw new Error(`Not enough free disk space: it needs about ${m.gb} GB (${(free / 1e9).toFixed(0)} GB free now).`);
   const repoDir = path.join(hubCache(), 'models--' + m.repo.replace('/', '--'));

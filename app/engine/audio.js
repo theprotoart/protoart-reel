@@ -13,6 +13,14 @@ const listeners = new Set();
 let rulesFile = null, rules = {};
 
 function available() { try { fs.accessSync(BIN, fs.constants.X_OK); return true; } catch { return false; } }
+/** This Mac's macOS is at least major.minor (unknown, as in tests: yes). */
+function macosAtLeast(major, minor = 0) {
+  let v = ''; try { v = process.getSystemVersion?.() || ''; } catch { /* unknown */ }
+  const [a, b] = v.split('.').map(Number);
+  return !v || !Number.isFinite(a) || a > major || (a === major && (b || 0) >= minor);
+}
+/** One app's sound on its own (the per-app recorder and the SOUND console's channels): macOS 14.2 and on (Core Audio's process taps). */
+function perAppAvailable() { return available() && macosAtLeast(14, 2); }
 
 function start() {
   if (proc) return ready;
@@ -103,6 +111,10 @@ async function recPause(rec, paused) { return request({ cmd: 'recPause', rec, pa
 /** Clicks (and keys, only when asked) while recording, through a listen-only event tap. */
 /** Background removal: a person mask video for a clip's media (Vision, on this Mac). */
 async function matte(src, dst, quality) { return request({ cmd: 'matte', src, dst, quality }, 6 * 60 * 60 * 1000); }
+/** (1.19) A still picture's subject cut out (Vision, on this Mac): a PNG with the background transparent. */
+/** (1.20) Faces (and how open each mouth is) and shot changes through a video, fps times a second. */
+async function faces(src, from, to, fps = 5) { return request({ cmd: 'faces', src, from, to, fps }, 60 * 60 * 1000); }
+async function cutout(src, dst, opts = {}) { return request({ cmd: 'cutout', src, dst, ...opts }, 5 * 60 * 1000); }
 /** Converts a file Reel can't use as it is (see FORMATS in main.js). kind: image | audio | video, or proxy (a clean small copy for the preview). */
 async function conform(src, dstBase, kind, onProgress) {
   const off = onEvent(m => { if (m.type === 'conformProgress' && onProgress) onProgress(m.value); });
@@ -121,4 +133,4 @@ async function inputStop() { if (proc) await request({ cmd: 'inputStop' }, 4000)
 function onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function stop() { if (proc) { send({ cmd: 'quit' }); const p = proc; setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* gone */ } }, 3000); } }
 
-module.exports = { available, list, set, resetAll, meter, conform, recStart, recStop, recPause, inputStart, inputStop, windowBounds, matte, onEvent, stop, loadRules };
+module.exports = { available, perAppAvailable, macosAtLeast, list, set, resetAll, meter, conform, recStart, recStop, recPause, inputStart, inputStop, windowBounds, matte, cutout, faces, onEvent, stop, loadRules };

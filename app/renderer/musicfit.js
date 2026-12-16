@@ -31,7 +31,7 @@ export async function analyse(app, m, from, len, onStatus) {
 }
 
 /** The end of the picture: where the last video, picture or title ends. */
-function videoEnd(doc) {
+export function videoEnd(doc) {
   let e = 0;
   for (const c of doc.clips) { const m = c.type === 'media' ? mediaById(doc, c.media) : null; if (c.type !== 'media' || (m && m.kind !== 'audio' && !c.audioOnly)) e = Math.max(e, clipEnd(c)); }
   return e || docDuration(doc);
@@ -69,15 +69,28 @@ export async function refitTo(app, c, target) {
   return plan;
 }
 
+/** (1.23) The video's music bed: the longest music-like sound under the edit (not a voice, not the versus sounds),
+ * for “Fit the music” when no clip is selected. Of a song fitted before, its last section. */
+export function musicBed(doc) {
+  const cands = doc.clips.filter(c => c.type === 'media' && !c.versus && !c.vsSfx && musicLike(doc, c));
+  if (!cands.length) return null;
+  const len = c => { if (!c.musicFit) return c.duration; const f = fitSource(doc, c); return clipEnd(c) - f.first.start; };
+  return cands.sort((a, b) => len(b) - len(a))[0];
+}
+
 export function openMusicFit(app) {
   const doc = app.doc; if (!doc) return;
-  const c = doc.clips.find(x => app.selection.clips.includes(x.id) && x.type === 'media' && (mediaById(doc, x.media)?.kind === 'audio' || mediaById(doc, x.media)?.hasAudio));
-  if (!c) { toast('Select the music clip first (click it on the timeline).'); return; }
+  let c = doc.clips.find(x => app.selection.clips.includes(x.id) && x.type === 'media' && (mediaById(doc, x.media)?.kind === 'audio' || mediaById(doc, x.media)?.hasAudio));
+  // (1.23) nothing selected: the music bed (picked for you, and selected so you can see which)
+  if (!c) { c = musicBed(doc); if (c) app.select(c.group ? doc.clips.filter(x => x.group === c.group).map(x => x.id) : [c.id], null); }
+  if (!c) { toast('No music in the video yet: add a song (Music & sounds), then fit it to the video here.', 4500); return; }
   const m = mediaById(doc, c.media);
   const srcLen = c.retime ? c.retime[c.retime.length - 1].s : c.duration * (c.speed || 1);
   const full = Math.max(srcLen, (m.duration || srcLen) - (c.in || 0)); // the rest of the song, past where the clip is trimmed
-  const vEnd = videoEnd(doc), toEnd = Math.max(1, vEnd - c.start);
-  const rg = doc.range && doc.range.out > (doc.range.in || 0) + 1 ? doc.range.out - Math.max(c.start, doc.range.in || 0) : 0;
+  // (1.23) a song fitted before is measured from where its first section starts (not its last one's)
+  const base = c.musicFit ? fitSource(doc, c).first.start : c.start;
+  const vEnd = videoEnd(doc), toEnd = Math.max(1, vEnd - base);
+  const rg = doc.range && doc.range.out > (doc.range.in || 0) + 1 ? doc.range.out - Math.max(base, doc.range.in || 0) : 0;
   const mode = el('select', {},
     el('option', { value: 'end', text: `To the end of the video (${fmtTime(toEnd).replace(/\.\d$/, '')} from where it starts)` }),
     rg > 1 ? el('option', { value: 'range', text: `To the end of the In–Out (${fmtTime(rg).replace(/\.\d$/, '')})` }) : null,

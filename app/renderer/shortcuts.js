@@ -133,7 +133,7 @@ export function shortcutsPage(app) {
   };
   const stopCapture = () => {
     if (!capturing) return;
-    window.removeEventListener('keydown', capturing.onKey, true);
+    capturing.win.removeEventListener('keydown', capturing.onKey, true);
     app.api.shortcutsCapture?.(false);
     capturing = null;
   };
@@ -151,8 +151,10 @@ export function shortcutsPage(app) {
       if (!KEY_BY_CMD[item.cmd] && !modded(acc) && /^[A-Z0-9]$|^Shift\+[A-Z0-9]$/.test(acc)) toast('A single letter only works while the timeline has focus, not while typing.', 4000);
       assign(item, acc);
     };
-    capturing = { onKey };
-    window.addEventListener('keydown', onKey, true);
+    // the window the button is in (Settings has a window of its own)
+    const win = btn.ownerDocument.defaultView || window;
+    capturing = { onKey, win };
+    win.addEventListener('keydown', onKey, true);
   };
   const draw = () => {
     const q = search.value.trim().toLowerCase();

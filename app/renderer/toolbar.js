@@ -91,6 +91,11 @@ export function initToolbarCustomize() {
   document.querySelector('#toolstrip')?.addEventListener('contextmenu', e => {
     if (e.defaultPrevented) return;
     e.preventDefault();
-    popMenu(e.clientX, e.clientY, [['Customize Tool Bar…', customizeToolbar]]);
+    const app = window.app, d = app?.doc;
+    const vs = d && ((d.versusList || []).some(v => v.sections) || d.clips?.some(c => c.versus));
+    popMenu(e.clientX, e.clientY, [
+      ...(vs ? [['⟲ Resync graphics & sounds', () => app.cmd('versus-reline')], ['⚔ Add a round here', () => app.cmd('versus-round')], null] : []),
+      ['🎵 Fit the music to the whole video…', () => app.cmd('music-fit')], null, // (1.23)
+      ['Customize Tool Bar…', customizeToolbar]]);
   });
 }

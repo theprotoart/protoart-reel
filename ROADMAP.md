@@ -20,9 +20,9 @@ with no third-party crates. Each piece moves only with a test that runs the Java
 same input and checks they agree, and the build ships a piece only if that test passes (otherwise the
 JavaScript runs, as before). When little JavaScript is left, the window itself can follow.
 
-1. **Done: the bridge and the um detector.** `native/reel-core`, `tools/Get Rust.command`, the build step,
-   `app/engine/core.js`, and finding your ums by ear (same answers, about 3× faster on two cores and off the
-   editor's thread so it doesn't stall).
+1. **Done: the bridge.** `native/reel-core`, `tools/Get Rust.command`, the build step and `app/engine/core.js`.
+   (Its first job, finding your ums by ear, went with that feature in 1.12 / core 1.17: fillers are found from what
+   was said, by the word-for-word speech model.)
 2. **Done: sound analysis, reading the files itself.** The core opens a media file and gives the timeline's
    waveform and AUTO MIX's loudness profile in one pass: WAV in Rust, AAC and the rest through Apple's own
    decoder (AudioToolbox), not the browser's. Identical to the JavaScript on WAV (to the bit), within 0.5 LU on
@@ -72,21 +72,40 @@ JavaScript runs, as before). When little JavaScript is left, the window itself c
    - **Done (1.15): filters on a turned phone video** (graded as stored, then turned, as the editor: the same to 1/255).
    - **Done (1.15):** a dip and transition effects at once on a title (the dip after the effects), a text reveal
      with a wipe at the same time (the editor cuts the words to the wipe).
-   - Still the editor's (drawn whole and handed to the core): pointer effects on a turned phone video, a text
-     reveal with a radial shutter at the same time — both rare.
+   - **Done (core 1.17):** a text reveal with a radial shutter at the same time (the editor cuts the words to the
+     iris; the blades go through the words alone, in a slot of their own: PSNR 52.6 dB, as the other reveals).
+   - **Done (1.12 app):** pointer effects on a flipped, stabilized, brightened or (de)saturated picture (moved, mirrored
+     and coloured with it: the colours through the picture filter's own brightness/saturate, within 2/255 of
+     Chrome's). Still the editor's (drawn whole, a few frames at most): pointer effects on a picture blurred at that
+     moment (the editor blurs them with it). A turned phone video never has a recorded pointer.
+   - **Done (core 1.19):** faster framing: a picture in a rounded, bordered or shadowed box, made smaller, or with
+     titles over it, in one pass (about 2× faster; brightened, a third), the shadow kept while the box stays put, byte
+     for byte the same. Next: blur (the slowest, ~0.7 s a 4K frame on 2 cores) and turned (stabilized) pictures.
    - **Done (1.16):** blur and exposure moves on a rounded, bordered, shadowed or stabilized picture (cut to the box after
      the filter; the box's shadow cast from the blurred box; the border filtered too).
    - **Done (1.16):** pointer effects on a bordered picture (the border drawn on its own, over them), and a device
      frame on a shadowed clip (the shadow on its own, under the frame); an older core leaves those to the editor.
-   - **Done (1.15): on by default.**
+   - **On by default in 1.15, off again in 1.12 (the app) until it's faster:** a 6-minute 4K edit took 24½ min
+     through the core against 14 min the usual way (the core draws on the processor, the usual way on the graphics
+     chip). Since then: the usual frame drawn straight to bytes (about 2× faster), clips at their own size copied
+     instead of scaled, and the export log says where each part's time goes, to choose what's next (likely the
+     drawing on the graphics chip). Settings › Processing turns it on.
+   - **Pitch (reel-core 1.18):** a clip's pitch moved in semitones (stretched with its pitch kept, then read back at
+     the ratio: `stretch::pitch_shift`, as lib/stretch.js `pitchShift`), in a section after the time maps; matched to
+     the JavaScript export to the 24-bit sample.
 6. **Recording:** screen, window and camera through ScreenCaptureKit.
+   - **Started (1.12): the screen.** `native/reel-capture.swift` (Swift: ScreenCaptureKit is Apple's own API, as the
+     other Apple-framework helpers are) captures a screen or window with the Mac's sound and writes H.264 / HEVC by
+     AVAssetWriter in 4-second fragments, which Reel rewrites as a plain MP4 as before. Off by default (Settings);
+     the browser's recorder takes over if it can't start. Next: the camera through it too, then the microphone, so
+     a take is one helper with one clock.
 7. **The window:** a plain Rust interface (egui or Slint), once the pieces above no longer need the browser.
 
 ## ScreenFlow features still to build (gear look throughout)
 **Stage A: editing basics — done**
 Freeze frame, play in reverse, lock, group, detach audio, mark in/out, trim to playhead, copy/paste
 style and properties, save frame, delete unused media, SMPTE timecode, track height.
-Still open from this stage: *nesting* (a group of clips folded into one clip you can open and edit).
+Nesting is in (1.12): ▣ NEST folds clips into one clip that moves, trims and splits as one; ▣ BREAK APART puts them back. Still open: opening a nest to edit inside it without breaking it apart, and moving or scaling a nest as a picture.
 
 **Stage B: screen-recording polish — done**
 Clicks and keystrokes recorded; click effects and sounds; keystroke display; editable pointer; callouts
@@ -129,7 +148,7 @@ or between markers (ripple) · ✅ clip markers · ✅ colour labels · ✅ cust
 ✅ video filters, LUTs, chroma key, background removal · ✅ audio filters, ducking, plug-ins ·
 ✅ text, titles, lower thirds, text animation, style presets · ✅ annotations, freehand callouts ·
 ✅ callouts, zoom & pan, motion (keyframes) · ✅ captions: edit, timing, SRT / VTT in and out ·
-🔜 nested clips · 🔜 canvas crop (export only part of the canvas) · ✅ caption language (the speech's language) ·
+✅ nested clips (1.12) · ✅ canvas crop for vertical: what’s inside the frame guide (1.12) · ✅ caption language (the speech's language) ·
 ✅ automatic captions from speech (on-device, Apple Speech) · ✅ narration: record a voice-over
 while the timeline plays · 🔜 detachable timeline window · ✅ customizable toolbar (1.15: right-click it)
 

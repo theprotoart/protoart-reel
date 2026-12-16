@@ -22,11 +22,34 @@ function windowAt(w, ms) {
   return width > 0 && height > 0 ? { x, y, width, height } : null;
 }
 
-export function cursorAt(data, offset, t, smooth = 0) {
+/**
+ * (1.21) Two windows recorded side by side: which one the pointer belongs to at ms ('window' or 'window2', or null
+ * over neither). Where they overlap, the one in front: the one last clicked in (a click brings a window forward),
+ * else the one whose middle the pointer is nearer.
+ */
+export function pointerWindow(data, ms, x, y) {
+  const a = windowAt(data.window, ms), b = windowAt(data.window2, ms);
+  const inside = f => f && x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height;
+  const inA = inside(a), inB = inside(b);
+  if (!inA || !inB) return inA ? 'window' : inB ? 'window2' : null;
+  const cl = data.clicks || [];
+  for (let i = cl.length - 1; i >= 0; i--) {
+    if (cl[i][0] > ms || cl[i][1] === 'u') continue;
+    const [cx, cy] = sampleAt(data.points, cl[i][0]);
+    const ca = cx >= a.x && cx < a.x + a.width && cy >= a.y && cy < a.y + a.height, cb = cx >= b.x && cx < b.x + b.width && cy >= b.y && cy < b.y + b.height;
+    if (ca !== cb) return ca ? 'window' : 'window2';
+    break;
+  }
+  const mid = f => Math.hypot(x - (f.x + f.width / 2), y - (f.y + f.height / 2)) / Math.hypot(f.width, f.height);
+  return mid(b) < mid(a) ? 'window2' : 'window';
+}
+
+export function cursorAt(data, offset, t, smooth = 0, which = '') {
   if (!data || !data.points || !data.points.length) return null;
   const ms = (t + (offset || 0)) * 1000;
-  // a screen recording: its display; one window: where that window was then
-  const b = data.display ? data.display.bounds : windowAt(data.window, ms);
+  // a screen recording: its display; one window: where that window was then (the second of two: which = 'window2')
+  const win = which === 'window2' ? 'window2' : 'window';
+  const b = data.display ? data.display.bounds : windowAt(data[win], ms);
   if (!b) return null;
   let x = 0, y = 0;
   const n = smooth > 0 ? 7 : 1;
@@ -36,6 +59,8 @@ export function cursorAt(data, offset, t, smooth = 0) {
     x += px; y += py;
   }
   x /= n; y /= n;
+  // two windows: the pointer shows only on the one it's over (and in front, where they overlap)
+  if (!data.display && data.window2 && pointerWindow(data, ms, x, y) !== win) return null;
   // the most recent click within 0.6 s: { age (s), button, down }
   let click = null;
   const cl = data.clicks;

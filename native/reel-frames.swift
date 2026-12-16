@@ -31,38 +31,69 @@ func rgbaFrames() -> Never {
     let asset = AVURLAsset(url: URL(fileURLWithPath: a[2]))
     // a still picture (a photo, a logo, a screenshot): one frame, the right way up, then done
     guard let track = asset.tracks(withMediaType: .video).first else { stillFrame(a[2], w, h) }
-    guard let reader = try? AVAssetReader(asset: asset) else { die("this video can't be read") }
     // from a moment early, so the frame already showing at `from` comes too
     let start = max(0, from - 0.5)
-    reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600), end: CMTime(seconds: to + 0.5, preferredTimescale: 600))
-    let out = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-    out.alwaysCopiesSampleData = false
-    guard reader.canAdd(out) else { die("this video can't be read") }
-    reader.add(out)
-    guard reader.startReading() else { die(reader.error?.localizedDescription ?? "this video can't be read") }
+    /// A reader from `s` (seconds) to the end of what's needed.
+    func openReader(_ s: Double) -> (AVAssetReader, AVAssetReaderTrackOutput) {
+        guard let reader = try? AVAssetReader(asset: asset) else { die("this video can't be read") }
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: s, preferredTimescale: 600), end: CMTime(seconds: to + 0.5, preferredTimescale: 600))
+        let out = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        out.alwaysCopiesSampleData = false
+        guard reader.canAdd(out) else { die("this video can't be read") }
+        reader.add(out)
+        guard reader.startReading() else { die(reader.error?.localizedDescription ?? "this video can't be read") }
+        return (reader, out)
+    }
+    var (reader, out) = openReader(start)
+    var retries = 0
     var px = [UInt8](repeating: 0, count: w * h * 4)
     var buf = Data(capacity: w * h * 4 + 8)
     let output = FileHandle.standardOutput
     var lastT = -Double.infinity
-    while reader.status == .reading, let sb = out.copyNextSampleBuffer() {
-        guard let ib = CMSampleBufferGetImageBuffer(sb) else { continue }
-        let t = CMSampleBufferGetPresentationTimeStamp(sb).seconds
-        if !t.isFinite || t <= lastT { continue } // in order, once each
-        lastT = t
-        CVPixelBufferLockBaseAddress(ib, .readOnly)
-        var src = vImage_Buffer(data: CVPixelBufferGetBaseAddress(ib), height: vImagePixelCount(CVPixelBufferGetHeight(ib)),
-                                width: vImagePixelCount(CVPixelBufferGetWidth(ib)), rowBytes: CVPixelBufferGetBytesPerRow(ib))
-        px.withUnsafeMutableBytes { p in
-            var d = vImage_Buffer(data: p.baseAddress, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 4)
-            _ = vImageScale_ARGB8888(&src, &d, nil, vImage_Flags(kvImageHighQualityResampling))
+    // (1.16) each frame in its own autorelease pool: a command-line tool's main loop never drains one, so the frames'
+    // leftovers piled up for the whole clip (gigabytes on a long 4K export)
+    // (1.16) the Mac's video decoder can turn a reader away part way ("Cannot Decode") when other apps need it too:
+    // the reader starts again where it was (a few times, waiting a little longer each time) instead of failing the
+    // export; frames already sent are skipped (in order, once each)
+    while true {
+    while reader.status == .reading {
+        let more: Bool = autoreleasepool {
+            guard let sb = out.copyNextSampleBuffer() else { return false }
+            guard let ib = CMSampleBufferGetImageBuffer(sb) else { return true }
+            let t = CMSampleBufferGetPresentationTimeStamp(sb).seconds
+            if !t.isFinite || t <= lastT { return true } // in order, once each
+            lastT = t
+            CVPixelBufferLockBaseAddress(ib, .readOnly)
+            var src = vImage_Buffer(data: CVPixelBufferGetBaseAddress(ib), height: vImagePixelCount(CVPixelBufferGetHeight(ib)),
+                                    width: vImagePixelCount(CVPixelBufferGetWidth(ib)), rowBytes: CVPixelBufferGetBytesPerRow(ib))
+            px.withUnsafeMutableBytes { p in
+                if Int(src.width) == w && Int(src.height) == h, let sp = src.data {
+                    // (1.16) already the size it's needed at (a screen recording shown about full size): the rows as they
+                    // are, not through the high-quality scaler (the same pixels, a fraction of the time)
+                    for y in 0..<h { memcpy(p.baseAddress! + y * w * 4, sp + y * src.rowBytes, w * 4) }
+                } else {
+                    var d = vImage_Buffer(data: p.baseAddress, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 4)
+                    _ = vImageScale_ARGB8888(&src, &d, nil, vImage_Flags(kvImageHighQualityResampling))
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(ib, .readOnly)
+            buf.removeAll(keepingCapacity: true)
+            var tt = t
+            withUnsafeBytes(of: &tt) { buf.append(contentsOf: $0) }
+            buf.append(contentsOf: px)
+            do { try output.write(contentsOf: buf) } catch { exit(0) }
+            return t <= to + 0.25
         }
-        CVPixelBufferUnlockBaseAddress(ib, .readOnly)
-        buf.removeAll(keepingCapacity: true)
-        var tt = t
-        withUnsafeBytes(of: &tt) { buf.append(contentsOf: $0) }
-        buf.append(contentsOf: px)
-        do { try output.write(contentsOf: buf) } catch { exit(0) }
-        if t > to + 0.25 { break }
+        if !more { break }
+    }
+    if reader.status == .failed && retries < 5 && lastT <= to + 0.25 {
+        retries += 1
+        reader.cancelReading()
+        usleep(useconds_t(500_000 * retries))
+        (reader, out) = openReader(lastT.isFinite ? max(start, lastT - 0.5) : start)
+        continue
+    }
+    break
     }
     if reader.status == .failed { die(reader.error?.localizedDescription ?? "the video stopped reading part way") }
     exit(0)
@@ -80,7 +111,7 @@ func stillFrame(_ path: String, _ w: Int, _ h: Int) -> Never {
         ctx.interpolationQuality = .high
         ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
         var b = vImage_Buffer(data: p.baseAddress, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 4)
-        return vImageUnpremultiplyData_BGRA8888(&b, &b, vImage_Flags(kvImageNoFlags)) == kvImageNoError
+        return vImageUnpremultiplyData_RGBA8888(&b, &b, vImage_Flags(kvImageNoFlags)) == kvImageNoError
     }
     if !ok { die("this picture can't be drawn") }
     var out = Data(capacity: w * h * 4 + 8)
@@ -128,25 +159,30 @@ func flush() {
 }
 
 var next = from
-while reader.status == .reading, let sb = out.copyNextSampleBuffer() {
-    guard let px = CMSampleBufferGetImageBuffer(sb) else { continue }
-    let t = CMSampleBufferGetPresentationTimeStamp(sb).seconds
-    if !t.isFinite || t < from - 1e-3 { continue }
-    if t > to + 1e-3 { break }
-    let sample = t >= next - 1e-3
-    if sample { next = t + step }
-    CVPixelBufferLockBaseAddress(px, .readOnly)
-    var y = vImage_Buffer(data: CVPixelBufferGetBaseAddressOfPlane(px, 0), height: vImagePixelCount(CVPixelBufferGetHeightOfPlane(px, 0)),
-                          width: vImagePixelCount(CVPixelBufferGetWidthOfPlane(px, 0)), rowBytes: CVPixelBufferGetBytesPerRowOfPlane(px, 0))
-    scale(&y, into: &gridBuf, gw, gh)
-    if sample && pw > 0 { scale(&y, into: &bigBuf, pw, ph) }
-    CVPixelBufferUnlockBaseAddress(px, .readOnly)
-    var tt = t
-    withUnsafeBytes(of: &tt) { outBuf.append(contentsOf: $0) }
-    outBuf.append(sample ? 1 : 0)
-    outBuf.append(contentsOf: gridBuf)
-    if sample && pw > 0 { outBuf.append(contentsOf: bigBuf) }
-    if outBuf.count > 2 << 20 { flush() }
+while reader.status == .reading {
+    let more: Bool = autoreleasepool {
+        guard let sb = out.copyNextSampleBuffer() else { return false }
+        guard let px = CMSampleBufferGetImageBuffer(sb) else { return true }
+        let t = CMSampleBufferGetPresentationTimeStamp(sb).seconds
+        if !t.isFinite || t < from - 1e-3 { return true }
+        if t > to + 1e-3 { return false }
+        let sample = t >= next - 1e-3
+        if sample { next = t + step }
+        CVPixelBufferLockBaseAddress(px, .readOnly)
+        var y = vImage_Buffer(data: CVPixelBufferGetBaseAddressOfPlane(px, 0), height: vImagePixelCount(CVPixelBufferGetHeightOfPlane(px, 0)),
+                              width: vImagePixelCount(CVPixelBufferGetWidthOfPlane(px, 0)), rowBytes: CVPixelBufferGetBytesPerRowOfPlane(px, 0))
+        scale(&y, into: &gridBuf, gw, gh)
+        if sample && pw > 0 { scale(&y, into: &bigBuf, pw, ph) }
+        CVPixelBufferUnlockBaseAddress(px, .readOnly)
+        var tt = t
+        withUnsafeBytes(of: &tt) { outBuf.append(contentsOf: $0) }
+        outBuf.append(sample ? 1 : 0)
+        outBuf.append(contentsOf: gridBuf)
+        if sample && pw > 0 { outBuf.append(contentsOf: bigBuf) }
+        if outBuf.count > 2 << 20 { flush() }
+        return true
+    }
+    if !more { break }
 }
 flush()
 if reader.status == .failed { die(reader.error?.localizedDescription ?? "the video stopped reading part way") }

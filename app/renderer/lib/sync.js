@@ -64,6 +64,9 @@ export function syncPartner(doc, c, offs) {
   if (!offs.has(m.id)) return null;
   const sound = isSound(doc, c);
   let best = null, bestOv = 0;
+  // (1.16) a partner that's shown (or hidden) as this one is comes first (Put parts together leaves the original
+  // hidden while copies of its parts play: each copy's partner is the copy beside it, not the original)
+  const hid = x => !!doc.tracks?.find(t => t.id === x.track)?.hidden;
   for (const o of doc.clips) {
     if (o === c || o.reversed || Math.abs(speed(o) - speed(c)) > 1e-6) continue;
     const om = mediaOf(doc, o);
@@ -76,7 +79,8 @@ export function syncPartner(doc, c, offs) {
     if (ov <= 0.05) continue;
     const shift = (o.start + (a0 - b0) / speed(c)) - c.start;
     if (Math.abs(shift) > Math.max(600, c.duration * 2)) continue;
-    if (ov > bestOv) { bestOv = ov; best = { pic: o, shift: Math.abs(shift) < EPS ? 0 : shift }; }
+    const score = ov + (hid(o) === hid(c) ? 1e9 : 0);
+    if (score > bestOv) { bestOv = score; best = { pic: o, shift: Math.abs(shift) < EPS ? 0 : shift }; }
   }
   return best;
 }

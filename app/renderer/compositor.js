@@ -35,6 +35,18 @@ export function drawFrame(ctx, doc, t, sources, opts = {}) {
   // and drawings stay visible even on a track below a full-frame video (they used to vanish under it)
   const overlay = k => k.type !== 'media' && !(k.type === 'element' && isBackgroundElement(k.element));
   const here = activeClips(doc, t);
+  // (1.23) a hit: the whole picture shakes (Screen shake graphics: how hard, dying away over its length)
+  if (!opts.overlayOnly) {
+    let dx = 0, dy = 0;
+    for (const k of here) {
+      if (k.type !== 'element' || !(k.element?.kind === 'fxShake' || Number(k.element?.shake) > 0)) continue;
+      // (a hit's own shake, e.shake: over its first 0.6 s)
+      const lt = t - k.start, own = k.element.kind !== 'fxShake', len = own ? 0.6 : Math.max(0.05, k.duration);
+      const a = (Number(own ? k.element.shake : k.element.amp) || 26) * sx * Math.max(0, 1 - lt / len);
+      dx += Math.sin(lt * 97) * a; dy += Math.cos(lt * 83) * a * 0.6;
+    }
+    if (dx || dy) { ctx.translate(W / 2 + dx, H / 2 + dy); ctx.scale(1.03, 1.03); ctx.translate(-W / 2, -H / 2); }
+  }
   if (opts.overlayOnly) {
     framePointer = pointerOnCanvas(doc, t, here.filter(k => !overlay(k)), sources, W, H);
     // the keys pressed in a recording: words over the picture, so the editor's to draw
@@ -63,7 +75,11 @@ export function drawFrame(ctx, doc, t, sources, opts = {}) {
         // (seen through a wipe too: the words cut to it, as the editor's layer is clipped to it before the words cut it)
         opts.slot('reveal-mask:' + k.id); ctx.save();
         if (p.mask && p.mask.k < 1) { maskPath(ctx, p.mask, W, H); ctx.clip(); }
+        // (1.16) through a radial shutter's opening too; and the words alone, for the blades the core draws through them
+        const shut = p.shutter != null && p.shutter < 1;
+        if (shut) { ctx.beginPath(); shutterPoly(ctx, p.shutter, W, H); ctx.clip(); }
         revealMask(ctx, p.textMask, W, H); ctx.restore();
+        if (shut) { opts.slot('reveal-words:' + k.id); ctx.save(); revealMask(ctx, p.textMask, W, H); ctx.restore(); }
       } catch (e) { if (opts.onError) opts.onError(k, e); }
     }
   }
@@ -74,6 +90,11 @@ export function drawFrame(ctx, doc, t, sources, opts = {}) {
   const fxOf = k => { const c = animated(k, t - k.start); return effectShapes(c, propsAt(c, t - k.start), t, W, H).shapes.length > 0; };
   const hasFx = ovs.map(fxOf);
   const groupOf = k => { for (let i = ovs.indexOf(k); i >= 0 && i < ovs.length; i++) if (hasFx[i]) return 'over:' + ovs[i].id; return null; };
+  frameFocus = here.filter(k => k.type === 'callout').map(k => {
+    const lt = t - k.start, c = animated(k, lt), p = propsAt(c, lt), co = focusOf(k, p);
+    const bi = k.callout?.buildIn ?? 0.3, bo = k.callout?.buildOut ?? 0.3, kk0 = clamp(Math.min(bi > 0 ? lt / bi : 1, bo > 0 ? (k.duration - lt) / bo : 1, 1), 0, 1), kk = kk0 * kk0 * (3 - 2 * kk0);
+    return { id: k.id, co, dims: (k.callout?.dim || 0) > 0, dim: (k.callout?.dim || 0) * kk };
+  });
   let curKey = null;
   for (const k of opts.overlayOnly ? [...bgs, ...here.filter(overlay)] : [...here.filter(k => !overlay(k)), ...here.filter(overlay)]) {
     if (opts.overlayOnly && opts.slot) {
@@ -151,7 +172,7 @@ function pointerOnCanvas(doc, t, media, sources, W, H) {
     const rot = (((m.rotation || 0) % 360) + 360) % 360, swap = rot === 90 || rot === 270;
     const r = mediaRect(doc, m, p, W, H, swap ? m.height || 1080 : m.width || 1920, swap ? m.width || 1920 : m.height || 1080);
     const fx = (cur.x - p.crop[0]) / Math.max(1e-6, 1 - p.crop[0] - p.crop[2]), fy = (cur.y - p.crop[1]) / Math.max(1e-6, 1 - p.crop[1] - p.crop[3]);
-    fp = { x: (r.cx + (fx - 0.5) * r.w) / W, y: (r.cy + (fy - 0.5) * r.h) / H };
+    fp = { x: (r.cx + ((c.flipX ? 1 - fx : fx) - 0.5) * r.w) / W, y: (r.cy + (fy - 0.5) * r.h) / H };
   }
   return fp;
 }
@@ -497,7 +518,7 @@ function drawMedia(ctx, doc, c, p, local, sources, W, H, sx) {
     const cur = sources.cursor(c, st);
     if (cur) {
       const fx = (cur.x - p.crop[0]) / Math.max(1e-6, 1 - p.crop[0] - p.crop[2]), fy = (cur.y - p.crop[1]) / Math.max(1e-6, 1 - p.crop[1] - p.crop[3]);
-      framePointer = { x: (r.cx + (fx - 0.5) * r.w) / W, y: (r.cy + (fy - 0.5) * r.h) / H };
+      framePointer = { x: (r.cx + ((c.flipX ? 1 - fx : fx) - 0.5) * r.w) / W, y: (r.cy + (fy - 0.5) * r.h) / H };
     }
   }
   ctx.save();
@@ -527,6 +548,8 @@ function drawMedia(ctx, doc, c, p, local, sources, W, H, sx) {
   const clipped = radius > 0 || p.border > 0 || !!stab;
   if (clipped) { roundRectPath(ctx, -r.w / 2, -r.h / 2, r.w, r.h, radius); ctx.save(); ctx.clip(); }
   if (stab) { ctx.save(); ctx.scale(stab.zoom, stab.zoom); ctx.translate(stab.x * r.w, stab.y * r.h); ctx.rotate(stab.rot); }
+  // Flip (1.12): the picture mirrored side to side inside its box (the box, its shadow and border stay put)
+  if (c.flipX) { ctx.save(); ctx.scale(-1, 1); }
   // crop in display orientation, then map back into the (possibly rotated) source
   const cl = p.crop[0] * dispW, ct = p.crop[1] * dispH, cw = dispW * (1 - p.crop[0] - p.crop[2]), chh = dispH * (1 - p.crop[1] - p.crop[3]);
   if (rot) {
@@ -555,6 +578,7 @@ function drawMedia(ctx, doc, c, p, local, sources, W, H, sx) {
     ctx.restore();
   }
   if (sources.cursor && ((c.cursor && c.cursor.show !== false) || m.pointerSeparate)) drawCursorFx(ctx, c, m, sources.cursor(c, st), r, cl / dispW, ct / dispH, cw / dispW, chh / dispH, sx, rot ? null : { img: src.img, k: src.scaled || 1, w: dispW, h: dispH });
+  if (c.flipX) ctx.restore();
   if (stab) ctx.restore();
   if (clipped) ctx.restore();
   if (p.border > 0) {
@@ -1160,13 +1184,21 @@ function calloutPath(ctx, co, W, H, grow = 0) {
   return { x, y, w, h };
 }
 
-function drawCallout(ctx, c, p, W, H, local = 0) {
+/** (1.23) A callout's focus area at this moment: where it is (its actions, the pointer it follows), how big. */
+function focusOf(c, p) {
   const co = { ...c.callout };
   // follow the recorded pointer of the screen recording underneath
   if (co.follow && framePointer) { co.x = framePointer.x; co.y = framePointer.y; }
   // actions on a callout move its focus area
   co.x = co.x + (p.x - 0.5); co.y = co.y + (p.y - 0.5);
   co.w *= p.scale; co.h *= p.scale;
+  return co;
+}
+// (1.23) every callout showing in this frame: several highlights at once each stay bright (the dim goes on once,
+// round all of them, not each one dimming the others)
+let frameFocus = [];
+function drawCallout(ctx, c, p, W, H, local = 0) {
+  const co = focusOf(c, p);
   // build in / out: the effect grows in and fades away
   const bi = co.buildIn ?? 0.3, bo = co.buildOut ?? 0.3;
   const k = clamp(Math.min(bi > 0 ? local / bi : 1, bo > 0 ? (c.duration - local) / bo : 1, 1), 0, 1);
@@ -1191,18 +1223,34 @@ function drawCallout(ctx, c, p, W, H, local = 0) {
     ctx.filter = `blur(${co.blur * W / 1920}px)`;
     ctx.drawImage(copy, 0, 0);
     ctx.restore();
-    // put the focus area back sharp
-    ctx.save(); calloutPath(ctx, co, W, H); ctx.clip(); ctx.drawImage(copy, 0, 0); ctx.restore();
+    // put the focus area back sharp (and every other highlight's showing now)
+    for (const f of [co, ...frameFocus.filter(f => f.id !== c.id).map(f => f.co)]) { ctx.save(); calloutPath(ctx, f, W, H); ctx.clip(); ctx.drawImage(copy, 0, 0); ctx.restore(); }
   }
-  if (co.dim > 0) {
-    ctx.save();
-    ctx.globalAlpha = a * co.dim;
-    ctx.fillStyle = '#000';
-    ctx.beginPath();
-    ctx.rect(0, 0, W, H);
-    calloutPathInto(ctx, co, W, H);
-    ctx.fill('evenodd');
-    ctx.restore();
+  if (co.dim > 0 && lensHook?.dims) {
+    // drawn by the core (1.21): a few numbers instead of a whole frame's picture of black
+    lensHook({ dim: true, alpha: clamp(a * co.dim, 0, 1), pts: calloutPoly(co, W, H) });
+  } else if (co.dim > 0) {
+    const others = frameFocus.filter(f => f.id !== c.id);
+    const first = frameFocus.find(f => f.dims);
+    if (!others.length) {
+      ctx.save();
+      ctx.globalAlpha = a * co.dim;
+      ctx.fillStyle = '#000';
+      ctx.beginPath();
+      ctx.rect(0, 0, W, H);
+      calloutPathInto(ctx, co, W, H);
+      ctx.fill('evenodd');
+      ctx.restore();
+    } else if (!first || first.id === c.id) {
+      // several at once: one dim, with a hole for each (drawn once, by the first of them)
+      const layer = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H });
+      const lc = layer.getContext('2d');
+      lc.fillStyle = '#000'; lc.fillRect(0, 0, W, H);
+      lc.globalCompositeOperation = 'destination-out';
+      for (const f of [co, ...others.map(o => o.co)]) { lc.beginPath(); calloutPathInto(lc, f, W, H); lc.fill(); }
+      const dimMax = Math.max(co.dim, ...others.map(o => o.dim || 0));
+      ctx.save(); ctx.globalAlpha = a * dimMax; ctx.drawImage(layer, 0, 0); ctx.restore();
+    }
   }
   if (zoom > 1.001 && lensHook) {
     // drawn by the core, under what comes next (its outline, and what's over it)

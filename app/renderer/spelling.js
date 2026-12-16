@@ -16,7 +16,7 @@ export function projectTexts(doc) {
     if (c.type === 'text' && c.text) out.push({ kind: 'clip', id: c.id, t: c.start, label: 'Title', get: d => clip(d, c.id)?.text?.content ?? '', set: (d, v) => { const x = clip(d, c.id); if (x) x.text.content = v; } });
     if (c.type === 'element' && c.element) {
       const def = ELEMENTS[c.element.kind]; if (!def) continue;
-      const keys = ['text', 'sub', ...(def.slots || []).map(s => s.cap)].filter(k => k in def.defaults && !(k === 'text' && c.element.kind === 'counter'));
+      const keys = [...new Set([...(def.fields || []).map(f => f.key), 'text', 'sub', ...(def.slots || []).map(s => s.cap)])].filter(k => k in def.defaults && !(k === 'text' && c.element.kind === 'counter'));
       for (const k of keys) out.push({ kind: 'clip', id: c.id, t: c.start, label: def.name, get: d => { const x = clip(d, c.id); return x ? (x.element[k] ?? def.defaults[k] ?? '') : ''; }, set: (d, v) => { const x = clip(d, c.id); if (x) x.element = { ...x.element, [k]: v }; } });
     }
     if (c.transIn?.type === 'text-reveal') out.push({ kind: 'clip', id: c.id, t: c.start, label: 'Reveal text', get: d => clip(d, c.id)?.transIn?.text || 'NEXT', set: (d, v) => { const x = clip(d, c.id); if (x) x.transIn.text = v.slice(0, 40); } });

@@ -2,6 +2,7 @@
 // recording (its screen and mic, used or not), sound that has slipped out of sync with its picture, and picture that
 // has lost its sound (or the other way round). REPAIR saves a backup of the edit, then puts every sound back under
 // its picture and fills in the missing halves from the same recording, as one ⌘Z.
+import { allClips } from './lib/nest.js';
 import { troubled, cleanCopy } from './picturefix.js';
 import { el, modal, toast } from './ui.js';
 import { outOfSync, resync, missingHalves } from './lib/sync.js';
@@ -17,7 +18,7 @@ export async function checkProject(app) {
   let missing = [];
   try { missing = (await app.api.missingMedia(app.token, media.map(m => m.file).filter(Boolean))) || []; } catch { /* can't tell */ }
   const gone = new Set(missing);
-  const uses = new Map(); for (const c of doc.clips) if (c.media) uses.set(c.media, (uses.get(c.media) || 0) + 1);
+  const uses = new Map(); for (const c of allClips(doc)) if (c.media) uses.set(c.media, (uses.get(c.media) || 0) + 1);
   const recIds = [...new Set(media.map(m => m.recording).filter(Boolean))];
   const recordings = recIds.map((r, i) => {
     const ms = media.filter(m => m.recording === r);
