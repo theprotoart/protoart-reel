@@ -90,7 +90,7 @@ export function drawFrame(ctx, doc, t, sources, opts = {}) {
   const fxOf = k => { const c = animated(k, t - k.start); return effectShapes(c, propsAt(c, t - k.start), t, W, H).shapes.length > 0; };
   const hasFx = ovs.map(fxOf);
   const groupOf = k => { for (let i = ovs.indexOf(k); i >= 0 && i < ovs.length; i++) if (hasFx[i]) return 'over:' + ovs[i].id; return null; };
-  frameFocus = here.filter(k => k.type === 'callout').map(k => {
+  frameFocus = here.filter(k => k.type === 'callout' && !k.callout?.privacy).map(k => {
     const lt = t - k.start, c = animated(k, lt), p = propsAt(c, lt), co = focusOf(k, p);
     const bi = k.callout?.buildIn ?? 0.3, bo = k.callout?.buildOut ?? 0.3, kk0 = clamp(Math.min(bi > 0 ? lt / bi : 1, bo > 0 ? (k.duration - lt) / bo : 1, 1), 0, 1), kk = kk0 * kk0 * (3 - 2 * kk0);
     return { id: k.id, co, dims: (k.callout?.dim || 0) > 0, dim: (k.callout?.dim || 0) * kk };
@@ -1194,11 +1194,32 @@ function focusOf(c, p) {
   co.w *= p.scale; co.h *= p.scale;
   return co;
 }
+// (1.23) a Privacy blur: what's under the box, pixelated in big blocks (unreadable, where a soft blur of small text
+// can sometimes be read back) and softened a little
+function drawPrivacy(ctx, co, p, W, H) {
+  const x = Math.round((co.x - co.w / 2) * W), y = Math.round((co.y - co.h / 2) * H), w = Math.round(co.w * W), h = Math.round(co.h * H);
+  const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(W, x + w), y1 = Math.min(H, y + h);
+  if (x1 - x0 < 2 || y1 - y0 < 2 || p.opacity <= 0.001) return;
+  const block = Math.max(6, Math.round(Math.min(x1 - x0, y1 - y0, 26 * W / 1920) / (co.fine ? 2 : 1)));
+  const sw = Math.max(1, Math.ceil((x1 - x0) / block)), sh = Math.max(1, Math.ceil((y1 - y0) / block));
+  const small = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(sw, sh) : Object.assign(document.createElement('canvas'), { width: sw, height: sh });
+  const sc = small.getContext('2d');
+  sc.imageSmoothingEnabled = true; sc.imageSmoothingQuality = 'high';
+  const kx = ctx.canvas.width / W, ky = ctx.canvas.height / H; // (the canvas may be drawn at another size than W×H)
+  sc.drawImage(ctx.canvas, x0 * kx, y0 * ky, (x1 - x0) * kx, (y1 - y0) * ky, 0, 0, sw, sh);
+  ctx.save();
+  ctx.globalAlpha = clamp(p.opacity, 0, 1);
+  ctx.imageSmoothingEnabled = false;
+  ctx.filter = `blur(${Math.max(1, block / 6)}px)`;
+  ctx.drawImage(small, 0, 0, sw, sh, x0, y0, x1 - x0, y1 - y0);
+  ctx.restore();
+}
 // (1.23) every callout showing in this frame: several highlights at once each stay bright (the dim goes on once,
 // round all of them, not each one dimming the others)
 let frameFocus = [];
 function drawCallout(ctx, c, p, W, H, local = 0) {
   const co = focusOf(c, p);
+  if (co.privacy) { drawPrivacy(ctx, co, p, W, H); return; }
   // build in / out: the effect grows in and fades away
   const bi = co.buildIn ?? 0.3, bo = co.buildOut ?? 0.3;
   const k = clamp(Math.min(bi > 0 ? local / bi : 1, bo > 0 ? (c.duration - local) / bo : 1, 1), 0, 1);

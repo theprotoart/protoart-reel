@@ -45,3 +45,11 @@ networks, impulse responses or other resources from those products are included.
 - Model weights: nyralabs/CrisperWhisper2.0_large / _turbo, © nyra health GmbH, under the Nyra Health
   Non-Commercial Research License: free for research and other non-commercial use; commercial use needs a licence
   from nyra health. Reel doesn't ship the weights: they are downloaded from Hugging Face to this Mac.
+
+## Screen reading (downloaded only when you press GET SCREEN READING)
+- Model: VisionPsy2-850M (qvac/VisionPsy2-850M-GGUF, Q4_K_M with its Q8 vision projector), by Tether's QVAC
+  (Apache License 2.0). Fine-tuned from Qwen3.5-0.8B (Apache 2.0); its training data includes MMIF-23k (Apache 2.0),
+  Nemotron-Image-Training-v3 and a FineVision subset (CC BY 4.0). Reel doesn't ship the weights: they are downloaded
+  from Hugging Face to this Mac and checked against Hugging Face's published SHA-256.
+- Runner: llama.cpp's llama-server (ggml-org/llama.cpp, MIT License), its own build for Macs downloaded from its
+  GitHub release and checked against the SHA-256 GitHub publishes for it. It listens only on this Mac (127.0.0.1).

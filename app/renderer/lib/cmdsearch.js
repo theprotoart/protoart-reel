@@ -4,6 +4,13 @@
 
 /** Other words for a command (other apps' names for it, plain descriptions). Keyed by command name. */
 export const ALSO = {
+  spotlight: 'spotlight spot light highlight window lit swap side versus focus dim',
+  'privacy-check': 'privacy private personal info information email password api key token secret blur redact hide pixelate censor screen notification check before export',
+  'names-from-screen': 'name rounds chapters titles from screen read screen ocr window title heading suggest names',
+  'youtube-description': 'youtube description chapters timestamps timecodes upload video description',
+  'censor-bleep': 'censor censorship bleep beep swear curse cuss word profanity block out explicit', // (1.23)
+  'censor-mute': 'censor censorship mute silence word drop out swear cuss',
+  bleep: 'censor swearing profanity curse cuss explicit find swear words',
   'remove-background': 'green screen chroma key keyer key out keying transparent see through cut out cutout matte mask background removal lift subject blue screen',
   'green-screen': 'chroma key keyer key out colour key color key blue screen transparent',
   'clone-voice': 'clone voice copy my voice voice clone train voice voice training voice model',

@@ -200,3 +200,23 @@ export function highlightList(cfg) {
   if (out.length && last) out.push({ from: Math.max(last.t0, last.t1 - 6), to: last.t1 + VS.table + VS.winner, title: `${cfg.a?.name || 'A'} vs ${cfg.b?.name || 'B'} · the winner` });
   return out;
 }
+
+/**
+ * (1.23) The spotlight as you set it: the pointer's sides ([[t from `from`, 'a' | 'b' | '']]) with the two windows
+ * swapped everywhere (swap), then your own choices on top, in the order you made them: [{ t0, t1, side }] on the
+ * timeline ('a', 'b', or '' for neither lit). Returns the same kind of list.
+ */
+export function spotSides(sides, { swap = false, fixes = [], from = 0, to = Infinity } = {}) {
+  const flip = s => (s === 'a' ? 'b' : s === 'b' ? 'a' : s);
+  let pts = (sides || []).map(([t, s]) => [t, swap ? flip(s) : s]);
+  const at = t => { let v = ''; for (const [pt, s] of pts) if (pt <= t + 1e-9) v = s; return v; };
+  for (const f of fixes || []) {
+    const a = Math.max(0, f.t0 - from), b = Math.min(to - from, f.t1 - from);
+    if (!(b > a)) continue;
+    const after = at(b);
+    pts = [...pts.filter(([t]) => t < a - 1e-9 || t > b + 1e-9), [a, f.side || ''], [b, after]].sort((x, y) => x[0] - y[0]);
+  }
+  const out = [];
+  for (const [t, s] of pts) { if (out.length && out[out.length - 1][1] === s) continue; if (out.length && Math.abs(out[out.length - 1][0] - t) < 1e-6) { out[out.length - 1][1] = s; continue; } out.push([t, s]); }
+  return out;
+}

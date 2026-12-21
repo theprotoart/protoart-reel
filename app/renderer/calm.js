@@ -95,6 +95,7 @@ const SOUND_TOOLS = [
   ['Fit the music to the video', 'Longer or shorter, ending on the beat', 'music-fit'],
   ['Record the voice again', 'Punch in over a part, at the same level as the take', 'punch-in'],
   ['Voices', 'Natural speech from text, in your own voice too', 'voices'],
+  ['Bleep a word', 'Mark it with In and Out (I, O), then bleep it: on a Censor track under the voice (⌃⌘B)', 'censor-bleep'],
   ['Bleep swearing', 'Finds the words and bleeps them', 'bleep'],
   ['Master and plug-ins', 'The whole mix’s EQ, loudness and Audio Units', 'master'],
 ];
@@ -103,6 +104,7 @@ const REPAIR_TOOLS = [
   ['Put the sound back in sync', 'When the voice drifts from the picture', 'resync'],
   ['Steady a shaky video', 'Smooths a hand-held shot', 'stabilize'],
   ['Versus video', 'Pieces missing or in the wrong place: put them back', 'versus'],
+  ['Privacy check', 'Emails, passwords, keys and pop-ups on your screen recordings, found to blur (on this Mac)', 'privacy-check'],
   ['Troubleshooting', 'What to try when something’s wrong', 'troubleshoot'],
 ];
 export const FIX = [
@@ -135,6 +137,9 @@ export function finishList(app) {
     ['Close the gaps', 'The dead air between clips', 'close-gaps', false],
     ['A vertical version', 'Follows the pointer or the speaker', 'make-vertical', false],
     ['Chapters for YouTube', marks >= 2 ? `${marks} markers ready to name` : 'Add markers (M), then write them', 'writer', marks >= 2],
+    // (1.23) screen reading: private details before it goes out; names for the parts from what's on screen
+    ['Privacy check', d?.privacyChecked ? 'Checked: run it again after changes' : 'Emails, passwords, keys on screen, found to blur', 'privacy-check', !!d?.privacyChecked],
+    ['Names from the screen', 'Your rounds, parts or chapters named from what’s on screen; the YouTube description', 'names-from-screen', false],
     ['Thumbnail', 'From a frame, with your character', 'thumbnail', false],
   ];
   // (1.23) a voice-over, always to hand (it was only in the Sound list)

@@ -2431,13 +2431,14 @@ html[data-theme="light"] .sp-place { background: rgba(0,0,0,.07); }
    keep only the name */
 .vzoom-group { margin-left: 6px; }
 .vzoom-group input[type=range] { width: 90px; }
-#timeline.th-compact .tl-head { gap: 0; padding-top: 0; padding-bottom: 0; }
-#timeline.th-compact .tl-head .th-bottom { display: none; }
-#timeline.th-compact .cbadges, #timeline.th-compact .sync-badge { display: none; }
-#timeline.th-tiny .tl-head .th-top > :not(.th-grip):not(.tname) { display: none; }
-#timeline.th-tiny .clip .cname { font-size: 10px; line-height: 1; padding-top: 1px; }
-#timeline.th-tiny .clip .strip { opacity: .55; }
+/* (1.23) each track folds by its own height (rh-compact, rh-tiny), so a tall one among small ones keeps its keys and
+   knobs; a small one shows its keys, smaller, while the pointer is on its header */
 #timeline.th-tiny .xfade { transform: scale(.6); }
+.tl-head.rh-tiny:hover .th-top > :not(.th-grip):not(.tname):not(.solo):not(.fxbtn):not(.upbtn):not(.delbtn),
+.tl-head.rh-tiny:focus-within .th-top > :not(.th-grip):not(.tname):not(.solo):not(.fxbtn):not(.upbtn):not(.delbtn) { display: inline-flex !important; height: 18px !important; min-width: 18px !important; font-size: 9px !important; padding: 0 3px; }
+.tl-head.rh-tiny .th-btn.on { display: inline-flex !important; height: 18px; min-width: 18px; font-size: 9px; padding: 0 3px; } /* (a key that's on shows anyway: you can see a track is muted) */
+.tl-head.rh-tiny:hover .tname { flex: 0 1 auto; max-width: 40%; }
+.tl-head.rh-compact:hover .th-bottom { display: flex; position: absolute; right: 6px; bottom: 1px; transform: scale(.75); transform-origin: right bottom; }
 
 /* ▶ listen to a file in the media panel before placing it */
 .lib-item .lthumb { position: relative; }
@@ -2954,3 +2955,10 @@ html.panel-win, html.panel-win body { margin: 0; height: 100%; overflow: hidden;
 .vs-fxrow > label { width: auto; font-size: 12px; }
 .vs-fxrow .seg { display: flex; }
 .vs-fxrow .seg button { flex: 1; }
+/* (1.23) screen reading: the Privacy check's findings, and names from the screen */
+.privacy-list, .names-list { max-height: 46vh; overflow: auto; display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.privacy-row, .names-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; background: rgba(255,255,255,.04); }
+.privacy-row label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.privacy-row .mono, .names-row .mono { font-family: ui-monospace, Menlo, monospace; }
+.names-row .names-old { min-width: 140px; opacity: .7; }
+.names-row input[type=text] { flex: 1; }

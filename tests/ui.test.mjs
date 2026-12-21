@@ -235,7 +235,7 @@ test('the new layout: one Add list on the left, five quick tools over the pictur
   assert.equal(await P.locator('.calm-finish .calm-check').count(), 3);
   assert.equal(await P.locator('#inspector .insp-head').isVisible().catch(() => false), false, 'no tab header with nothing selected');
   await P.click('.calm-more-steps');
-  await P.waitForFunction(() => document.querySelectorAll('.calm-finish .calm-check').length === 8); // (1.23: Record a voice-over is one too)
+  await P.waitForFunction(() => document.querySelectorAll('.calm-finish .calm-check').length === 10); // (1.23: Record a voice-over, the Privacy check and Names from the screen too)
   await P.click('.calm-more-steps');
   // Arrow from the quick tools: a shape at the playhead
   const before = await P.evaluate(() => window.app.doc.clips.filter(c => c.type === 'shape').length);
@@ -781,4 +781,31 @@ test('someone new to Reel (no layout chosen) opens it in the new layout', { skip
 test('nothing went wrong in the page along the way', { skip }, async t => {
   if (!E) return t.skip(why);
   assert.deepEqual(E.errors, []);
+});
+
+// (1.23) Export opens in a window of its own (it moves anywhere on the screen, and Esc in the editor can't stop it);
+// any other box goes into one with ⧉ or by being dragged out past Reel's edge
+test('Export in a window of its own; a box popped out with ⧉ keeps working there', async t => {
+  const chromium = await loadPlaywright(); if (!chromium) { t.skip('no browser'); return; }
+  const F = await openEditor(chromium, { doc: testDoc(), ownWindows: true });
+  try {
+    const P = F.page;
+    const [win] = await Promise.all([P.waitForEvent('popup'), P.evaluate(() => window.app.cmd('export'))]);
+    await win.waitForSelector('.modal.panel');
+    assert.ok(await win.locator('button', { hasText: 'Export…' }).count(), 'its keys are in the window');
+    assert.equal(await win.title(), 'ProtoArt Reel · Export');
+    await P.keyboard.press('Escape'); await P.waitForTimeout(200);
+    assert.equal(win.isClosed(), false, 'Esc in the editor leaves it open');
+    await win.close();
+    // a box popped out: its own key still works there
+    let picked = null;
+    await P.exposeFunction('__picked', v => { picked = v; });
+    await P.evaluate(async () => { const { modal, el } = await import('./ui.js'); modal('A test box', el('p', { text: 'hello' }), [{ label: 'Pick', onClick: c => { window.__picked('yes'); c(); } }]); });
+    const [pop] = await Promise.all([P.waitForEvent('popup'), P.locator('.modal-head button', { hasText: '⧉' }).click()]);
+    await pop.waitForSelector('.modal.panel');
+    assert.equal(await P.locator('.backdrop .modal').count(), 0, 'gone from Reel’s window');
+    await pop.locator('button', { hasText: 'Pick' }).click();
+    for (let i = 0; i < 50 && picked !== 'yes'; i++) await P.waitForTimeout(100);
+    assert.equal(picked, 'yes');
+  } finally { await F.close(); }
 });

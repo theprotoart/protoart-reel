@@ -17,6 +17,7 @@ const ai = require('./engine/ai');
 const kitten = require('./engine/kitten');
 const ghost = require('./engine/ghost');
 const verbatim = require('./engine/verbatim');
+const vision = require('./engine/vision'); // (1.23) screen reading: VisionPsy2, on this Mac
 const audio = require('./engine/audio');
 const core = require('./engine/core'); // reel-core: the Rust helper (falls back to JavaScript when missing)
 const { videoExport } = require('./engine/videoexport.js');
@@ -261,9 +262,13 @@ function appendTo(h, data) {
   });
   return h.queue;
 }
-async function closeHandle(id) {
+// (1.23) a handle is closed only by the kind of call it was opened for: a recording's stop, a render's cancel or a
+// plug-in upload's end can never close an export that is running (an export once lost its file that way: "Unknown
+// file handle" from the Rust core)
+async function closeHandle(id, kind = null) {
   const h = handles.get(id);
   if (!h) return null;
+  if (kind && h.kind !== kind) { console.warn(`handle ${id}: a ${kind} call for a ${h.kind}; left open`); return null; }
   handles.delete(id);
   await h.queue.catch(() => {});
   h.closed = true;
@@ -1571,7 +1576,7 @@ async function undoBegin(out) {
     recording.apps = [];
   }
   for (const id of Object.values(out)) {
-    const h = await closeHandle(id);
+    const h = await closeHandle(id, 'rec');
     if (h) await fs.promises.rm(h.file, { force: true }).catch(() => {});
   }
 }
@@ -1685,7 +1690,7 @@ handle('rec:end', async (ids, meta, stayHidden) => {
   if (cap && cap.error && !cap.done) console.warn('reel-capture:', cap.error);
   if (!Array.isArray(ids)) ids = [];
   for (const id of ids) {
-    const h = await closeHandle(id);
+    const h = await closeHandle(id, 'rec');
     if (!h) continue;
     try {
       if (h.format === 'wav') {
@@ -1738,7 +1743,7 @@ handle('rec:cancel', async ids => {
     recording.apps = [];
   }
   for (const id of Array.isArray(ids) ? ids : []) {
-    const h = await closeHandle(id);
+    const h = await closeHandle(id, 'rec');
     if (h) await fs.promises.rm(h.file, { force: true });
   }
   if (win && !win.isDestroyed()) win.show();
@@ -1756,7 +1761,7 @@ handle('rec:discard', async (ids, seconds) => {
     recording.apps = [];
   }
   for (const id of Array.isArray(ids) ? ids : []) {
-    const h = await closeHandle(id);
+    const h = await closeHandle(id, 'rec');
     if (h) await fs.promises.rm(h.file, { force: true });
   }
   const n = Math.max(0, Math.min(10, Number(seconds) || 0));
@@ -1850,7 +1855,7 @@ on('export:chunk', (id, data) => {
   } catch { /* ignore */ }
 });
 handle('export:finish', async (id, head) => {
-  const h = await closeHandle(id);
+  const h = await closeHandle(id, 'export');
   if (!h || h.kind !== 'export') throw new Error('Unknown export');
   if (!(head instanceof Uint8Array) || head.length > 512 << 20) throw new Error('Bad header');
   // Replace an existing file only after the new one is complete.
@@ -1964,7 +1969,7 @@ handle('core:mixExport', async (id, token, job) => {
   try {
     const res = await core.mix({ ...job, codec, sources, bitrate: Math.max(64000, Math.min(320000, job.bitrate | 0 || 192000)) }, tmp, send);
     if (!coreMixes.has(id)) throw new Error('Cancelled');
-    await closeHandle(id);
+    await closeHandle(id, 'export');
     await fs.promises.rm(h.file, { force: true }); // the JavaScript export's part file, unused
     await fs.promises.rename(tmp, h.dst);
     exportedFiles.add(h.dst); movieBrand(h.dst);
@@ -2042,7 +2047,7 @@ handle('core:videoExport', async (id, token, job) => {
     const r = await videoExport({ onLog: log, coreBin: core.binary(), framesBin: FRAMES_BIN, encodeBin: ENCODE_BIN, sources, body: job.body, out: tmp, w: job.w, h: job.h, fps: job.fps,
       codec: job.codec, vbr: job.vbr, abr: job.abr, sound, onProgress: send, signal: ctl.signal, overlay: !!job.overlay, onOverlay: w => overlayPipe(id).add(w), ...(parts ? { parts } : {}),
       appBytes: () => { try { return app.getAppMetrics().reduce((n, m) => n + (m.memory?.workingSetSize || 0) * 1024, 0); } catch { return 0; } } });
-    await closeHandle(id);
+    await closeHandle(id, 'export');
     await fs.promises.rm(h.file, { force: true }); // the JavaScript export's part file, unused
     await fs.promises.rename(tmp, h.dst);
     exportedFiles.add(h.dst); movieBrand(h.dst);
@@ -2102,7 +2107,7 @@ handle('core:videoAbort', async id => { coreVideos.get(id)?.abort(); });
 handle('export:cancel', async id => {
   coreVideos.get(id)?.abort(); // a video the core is drawing stops
   coreMixes.delete(id); // a mix the core is still writing is thrown away when it ends
-  const h = await closeHandle(id);
+  const h = await closeHandle(id, 'export');
   if (h) await fs.promises.rm(h.file, { force: true });
 });
 handle('export:reveal', async name => {
@@ -2150,7 +2155,7 @@ on('media:renderChunk', (id, data) => {
   try { const h = handleOf(id, 'render'); if (data instanceof Uint8Array && data.length <= 256 << 20) appendTo(h, data).catch(() => {}); } catch { /* ignore */ }
 });
 handle('media:renderFinish', async (id, head) => {
-  const h = await closeHandle(id);
+  const h = await closeHandle(id, 'render');
   if (!h || h.kind !== 'render') throw new Error('Unknown render');
   if (!(head instanceof Uint8Array) || head.length > 512 << 20) throw new Error('Bad header');
   try {
@@ -2159,7 +2164,7 @@ handle('media:renderFinish', async (id, head) => {
   return { file: h.name, name: h.name.replace(/\.(mp4|m4a|wav)$/, ''), role: 'derived', ...(await probeMedia(h.dst)) };
 });
 handle('media:renderCancel', async id => {
-  const h = await closeHandle(id);
+  const h = await closeHandle(id, 'render');
   if (h) await fs.promises.rm(h.file, { force: true });
 });
 handle('still:save', async (token, png, suggested) => {
@@ -2426,6 +2431,18 @@ handle('ghost:separate', async (token, req) => {
 
 // Word-for-word speech (CrisperWhisper on this Mac): every word said, ums and uhs included, timed to the word. A
 // sound file's words are worked out once and kept beside it (<file>-verbatim-<model>.json), as the transcripts are.
+// (1.23) screen reading (VisionPsy2 by llama.cpp, on this Mac): the Privacy check and names from the screen
+handle('vision:status', async () => vision.status());
+handle('vision:setup', async () => vision.setup(kittenEvent));
+handle('vision:setupCancel', async () => vision.cancelSetup());
+handle('vision:stop', async () => vision.stop());
+handle('vision:ask', async (image, prompt, maxTokens) => {
+  if (!(image instanceof Uint8Array) || image.length < 100 || image.length > 12 << 20) throw new Error('Bad picture');
+  if (!((image[0] === 0xff && image[1] === 0xd8) || (image[0] === 0x89 && image[1] === 0x50))) throw new Error('Bad picture');
+  if (typeof prompt !== 'string' || !prompt || prompt.length > 4000) throw new Error('Bad prompt');
+  const n = Number.isInteger(maxTokens) && maxTokens > 0 && maxTokens <= 1000 ? maxTokens : 300;
+  return vision.ask(image, prompt, n);
+});
 handle('verbatim:status', async () => verbatim.status());
 handle('verbatim:setup', async key => verbatim.setup(key ? String(key) : null, kittenEvent));
 handle('verbatim:setupCancel', async () => verbatim.cancelSetup());
@@ -2600,7 +2617,7 @@ on('fx:chunk', (id, data) => {
   try { const h = handleOf(id, 'fxup'); if (data instanceof Uint8Array && data.length <= 64 << 20) appendTo(h, data).catch(() => {}); } catch { /* ignore */ }
 });
 handle('fx:upEnd', async id => {
-  const h = await closeHandle(id);
+  const h = await closeHandle(id, 'fxup');
   if (!h || h.kind !== 'fxup') throw new Error('Unknown upload');
   const fh = await fs.promises.open(h.file, 'r+');
   try { await fh.write(wavHeader(48000, h.channels, h.bytes - 58), 0, 58, 0); } finally { await fh.close(); }
@@ -2850,6 +2867,12 @@ function buildMenu() {
       { label: 'Auto Captions…', click: m('auto-captions') },
       { label: 'Talking Text…', click: m('talking-text') },
       { label: 'Bleep Swearing…', click: m('bleep') },
+      { label: 'Bleep This Word (In–Out)', accelerator: 'Control+Command+B', click: m('censor-bleep') },
+      { label: 'Mute This Word (In–Out)', click: m('censor-mute') },
+      { type: 'separator' },
+      { label: 'Privacy Check…', click: m('privacy-check') },
+      { label: 'Names from the Screen…', click: m('names-from-screen') },
+      { label: 'YouTube Description…', click: m('youtube-description') },
       { label: 'Edit by Text…', accelerator: 'Control+Command+T', click: m('text-edit') },
       { type: 'separator' },
       { label: 'Auto Edit This Clip…', click: m('autoedit-clip') },
@@ -3046,10 +3069,11 @@ app.whenReady().then(() => {
   kitten.setUserData(app.getPath('userData'));
   ghost.setUserData(app.getPath('userData'));
   verbatim.setUserData(app.getPath('userData'));
+  vision.setUserData(app.getPath('userData'));
   lockDownSession();
   buildMenu();
   createWindow();
 });
 app.on('activate', () => { if (!win) createWindow(); });
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { for (const p of projects.values()) syncFolderName(p.dir); globalShortcut.unregisterAll(); ai.stopAll(); audio.stop(); fx.stop(); });
+app.on('will-quit', () => { for (const p of projects.values()) syncFolderName(p.dir); globalShortcut.unregisterAll(); ai.stopAll(); vision.stop(); audio.stop(); fx.stop(); });

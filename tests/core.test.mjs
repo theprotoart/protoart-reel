@@ -422,3 +422,70 @@ test('Cursor: zooming a picture with bars beside it lands the pointer in the mid
   // too narrow to fill the canvas even zoomed: it stays centred across
   assert.strictEqual(zoomProps({ x: 0.9, y: 0.5 }, 1.5, 0.5, 1).x, 0.5);
 });
+
+// (1.23) a bleep put on by hand: the voice dips, a tone on a Censor track right under the voice; the swearing finder
+// leaves it; taking it out brings the voice back
+test('censor: bleep a stretch by hand on a Censor track under the voice, kept by the finder, taken out again', async () => {
+  const { addCensor, removeCensor, applyBleeps } = await import('../app/renderer/lib/profanity.js');
+  const doc = { tracks: [{ id: 'v' }, { id: 'a', name: 'Mic' }, { id: 'm', name: 'Music' }], media: [{ id: 'mic', kind: 'audio', hasAudio: true }, { id: 'tone', kind: 'audio', duration: 3, bleepTone: true }],
+    clips: [{ id: 'c1', type: 'media', media: 'mic', track: 'a', start: 0, duration: 20, audio: { volume: 1 } }] };
+  let n = 0;
+  const newClip = (d, m, track, start) => ({ id: 'x' + (++n), type: 'media', media: m.id, track, start, duration: 3, audio: {} });
+  const addTrack = (d, at) => { const t = { id: 'T' + at }; d.tracks.splice(at, 0, t); return t; };
+  const id = addCensor(doc, 5, 5.6, ['c1'], { mode: 'bleep', tone: doc.media[1], newClip, addTrack, uid: () => 'B1' });
+  assert.equal(id, 'B1');
+  assert.equal(doc.tracks[2].censor, true, 'a Censor track right under the voice');
+  assert.equal(doc.tracks[2].name, 'Censor');
+  const tone = doc.clips.find(c => c.style === 'censor');
+  assert.equal(tone.track, doc.tracks[2].id); assert.equal(tone.start, 5); assert.ok(Math.abs(tone.duration - 0.6) < 1e-9);
+  const keys = doc.clips[0].keys['audio.volume'];
+  assert.ok(keys.some(k => k.t === 5 && k.v === 0) && keys.some(k => Math.abs(k.t - 5.6) < 1e-9 && k.v === 0));
+  applyBleeps(doc, [], {}); // the swearing finder run again (nothing found): the hand-made bleep stays
+  assert.ok(doc.clips.some(c => c.style === 'censor')); assert.ok(doc.clips[0].keys?.['audio.volume']?.length);
+  assert.equal(removeCensor(doc, 'B1'), true);
+  assert.ok(!doc.clips.some(c => c.style === 'censor')); assert.equal(doc.clips[0].keys, undefined, 'the voice back');
+  assert.ok(!doc.tracks.some(t => t.censor), 'an empty Censor track goes');
+});
+
+// (1.23) screen reading: what the model answers, read; the real private details told from guesses; frames joined
+// into spans to blur; the frames to look at (where the screen changed); names; the YouTube description
+test('screen reading: findings parsed and checked, joined into spans; changed frames; names; YouTube description', async () => {
+  const S = await import('../app/renderer/lib/screenread.js');
+  const ans = '```json\n{"kind":"email","text":"bob@example.com","box":[100,200,300,240]}\n{"kind":"key","text":"sk-ab12CD34ef56GH78ij","box":[0.5,0.5,0.9,0.55]}\n{"kind":"email","text":"N/A","box":[1,1,2,2]}\n{"kind":"weather","text":"sunny"}\n{"kind":"phone","text":"call me"}\n```';
+  const f = S.parseFindings(ans);
+  assert.deepStrictEqual(f.map(x => x.kind), ['email', 'key']);
+  assert.deepStrictEqual(f[0].box, [0.1, 0.2, 0.3, 0.24]);
+  assert.deepStrictEqual(f[1].box, [0.5, 0.5, 0.9, 0.55], 'a box in 0..1 is taken as it is');
+  assert.deepStrictEqual(S.parseFindings('NONE'), []);
+  assert.ok(!S.masked(f[0]).includes('bob@example'), 'not shown in full');
+  // the same thing on frames that touch: one span, its box round both
+  const spans = S.joinSpans([
+    { t0: 0, t1: 4, kind: 'email', text: 'bob@example.com', box: [0.1, 0.2, 0.3, 0.24], clip: 'c' },
+    { t0: 4, t1: 9, kind: 'email', text: 'Bob@Example.com ', box: [0.12, 0.18, 0.32, 0.24], clip: 'c' },
+    { t0: 30, t1: 32, kind: 'email', text: 'bob@example.com', box: null, clip: 'c' },
+  ]);
+  assert.equal(spans.length, 2);
+  assert.deepStrictEqual([spans[0].t0, spans[0].t1], [0, 9]);
+  assert.deepStrictEqual(spans[0].box, [0.1, 0.18, 0.32, 0.24]);
+  // looks where the screen changed (and at least every 20 s)
+  const g = v => new Uint8Array(16).fill(v), times = [0, 2, 4, 6, 8, 30, 32];
+  const looks = S.changedFrames([g(10), g(11), g(60), g(60), g(61), g(61), g(61)], times, { change: 5, every: 20 });
+  assert.deepStrictEqual(looks.map(l => l.i), [0, 2, 5]);
+  assert.deepStrictEqual(looks.map(l => [l.t0, l.t1]), [[0, 4], [2, 30], [8, 34]]);
+  assert.deepStrictEqual(S.parseName('{"title":"Protoart Studio","heading":"Inpainting","name":"inpainting a koala."}'), { title: 'Protoart Studio', heading: 'Inpainting', name: 'Inpainting a koala' });
+  assert.equal(S.parseName('no idea'), null);
+  // the description: chapters from 0:00, at least 10 s apart, with who won
+  const d = S.youtubeDescription({ a: 'ProtoArt Studio', b: 'DiffusionBee', chapters: [{ t: 3, name: 'GitHub', winner: 'a' }, { t: 63, name: 'Install', winner: 'b' }, { t: 70, name: 'Too soon', winner: 'a' }, { t: 120, name: 'Loading', winner: 'tie' }], to: 400 });
+  assert.match(d, /Final score: ProtoArt Studio 2 – DiffusionBee 1 \(1 draw\)/);
+  assert.match(d, /\n0:00 GitHub \(ProtoArt Studio\)\n1:03 Install \(DiffusionBee\)\n2:00 Loading \(draw\)/);
+  assert.ok(!/Too soon/.test(d));
+});
+
+test('The spotlight as you set it: swapped, lit by hand, or neither', async () => {
+  const { spotSides } = await import('../app/renderer/lib/versus.js');
+  const s = [[0, 'a'], [5, 'b'], [10, 'a']];
+  assert.deepEqual(spotSides(s, { swap: true }), [[0, 'b'], [5, 'a'], [10, 'b']]);
+  assert.deepEqual(spotSides(s, { fixes: [{ t0: 105, t1: 110, side: 'a' }], from: 100, to: 120 }), [[0, 'a']]);
+  assert.deepEqual(spotSides(s, { fixes: [{ t0: 102, t1: 104, side: '' }], from: 100, to: 120 }), [[0, 'a'], [2, ''], [4, 'a'], [5, 'b'], [10, 'a']]);
+  assert.deepEqual(spotSides(s, { fixes: [{ t0: 50, t1: 60, side: 'b' }], from: 100, to: 120 }), s);
+});

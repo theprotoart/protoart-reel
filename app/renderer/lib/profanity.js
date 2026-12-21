@@ -110,7 +110,7 @@ export function applyBleeps(doc, ranges, { mode = 'bleep', tone = null, newClip,
 }
 
 /** The clip's volume to nothing from local time a to b (clip seconds), its level either side kept. */
-function dip(c, a, b) {
+function dip(c, a, b, mark = true) {
   a = Math.max(0, a); b = Math.min(c.duration, b);
   if (b <= a) return;
   c.keys ||= {};
@@ -128,7 +128,7 @@ function dip(c, a, b) {
   const before = level(a - EDGE), after = level(b + EDGE);
   // the points inside go quiet too (a level set there would let the word through)
   const add = [{ t: Math.max(0, a - EDGE), v: before }, { t: a, v: 0 }, { t: b, v: 0 }, { t: Math.min(c.duration, b + EDGE), v: after }]
-    .map(k => ({ ...k, ease: 'linear', bleep: true }));
+    .map(k => ({ ...k, ease: 'linear', bleep: mark }));
   c.keys[VOL] = [...list.filter(k => k.t < a - EDGE - 1e-6 || k.t > b + EDGE + 1e-6), ...add].sort((x, y) => x.t - y.t);
 }
 
@@ -138,9 +138,58 @@ export function unbleep(doc) {
   doc.clips = doc.clips.filter(c => c.style !== 'auto-bleep');
   for (const c of doc.clips) {
     const l = c.keys?.[VOL];
-    if (!l || !l.some(k => k.bleep)) continue;
-    const rest = l.filter(k => !k.bleep);
+    if (!l || !l.some(k => k.bleep === true)) continue;
+    const rest = l.filter(k => k.bleep !== true); // (1.23: a bleep you put on by hand, on the Censor track, stays)
     if (rest.length) c.keys[VOL] = rest; else { delete c.keys[VOL]; if (!Object.keys(c.keys).length) delete c.keys; }
   }
   return before - doc.clips.length;
+}
+
+// ------------------------------------------------------------------ (1.23) bleeps you put on by hand
+
+/**
+ * Bleeps (or mutes) t0–t1 of the sound of `clipIds` (and every other clip of the same recording sounding then: the
+ * mic and the camera's own sound alike): the voice dips to nothing there, and in bleep mode a tone clip plays over it
+ * on a Censor track right below the first clip's track (made if there isn't one). Kept when the swearing finder runs
+ * again. Returns the bleep's id, or null when nothing was there.
+ */
+export function addCensor(doc, t0, t1, clipIds, { mode = 'bleep', tone = null, newClip, addTrack, uid = () => 'b' + Math.random().toString(36).slice(2, 9) } = {}) {
+  if (!(t1 - t0 > 0.02)) return null;
+  const picked = clipIds.map(id => doc.clips.find(c => c.id === id)).filter(Boolean);
+  const recs = new Set(picked.map(c => recOf(doc, c)).filter(Boolean));
+  const hit = doc.clips.filter(c => c.type === 'media' && !c.versus && c.style !== 'censor' && c.style !== 'auto-bleep' && recs.has(recOf(doc, c)) && c.start < t1 && c.start + c.duration > t0);
+  if (!hit.length) return null;
+  const id = uid();
+  for (const c of hit) dip(c, t0 - c.start, t1 - c.start, id);
+  if (mode === 'bleep' && tone && newClip) {
+    const under = picked[0]?.track, at = Math.max(0, doc.tracks.findIndex(t => t.id === under));
+    let tr = doc.tracks.find(t => t.censor && doc.tracks.indexOf(t) === at + 1) || doc.tracks.find(t => t.censor) || null;
+    if (!tr && addTrack) { tr = addTrack(doc, at + 1); tr.name = 'Censor'; tr.censor = true; tr.color = '#b8403f'; }
+    if (tr) {
+      for (let k = 0; t1 - t0 - k * (tone.duration || 3) > 0.01; k++) { // a long stretch: the tone again, end to end
+        const from = t0 + k * (tone.duration || 3);
+        const c = newClip(doc, tone, tr.id, from);
+        c.duration = Math.min(t1 - from, tone.duration || 3);
+        c.audio = { ...(c.audio || {}), volume: 0.8, fadeIn: 0.006, fadeOut: 0.006 };
+        c.style = 'censor'; c.censor = id; c.name = 'Bleep';
+        doc.clips.push(c);
+      }
+    }
+  }
+  return id;
+}
+
+/** Takes a bleep put on by hand out again: its tone and the dip in the voice (the voice back). Returns true if found. */
+export function removeCensor(doc, id) {
+  let found = false;
+  doc.clips = doc.clips.filter(c => { if (c.censor === id && c.style === 'censor') { found = true; return false; } return true; });
+  for (const c of doc.clips) {
+    const l = c.keys?.[VOL];
+    if (!l || !l.some(k => k.bleep === id)) continue;
+    found = true;
+    const rest = l.filter(k => k.bleep !== id);
+    if (rest.length) c.keys[VOL] = rest; else { delete c.keys[VOL]; if (!Object.keys(c.keys).length) delete c.keys; }
+  }
+  doc.tracks = doc.tracks.filter(t => !t.censor || doc.clips.some(c => c.track === t.id));
+  return found;
 }

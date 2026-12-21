@@ -327,7 +327,7 @@ class App {
     // drag a box across the projects (from a card or the empty space round them) to pick every one it touches;
     // with ⇧ or ⌘ held, the box adds to what's already picked. A click on empty space clears the picks.
     $('#home').onmousedown = e => {
-      if (e.button !== 0 || !recent.length || e.target.closest('.home-hero, .projects-head, button, input, a, .pop-menu')) return;
+      if (e.button !== 0 || !recent.length || e.target.closest('.home-hero, .projects-head, .arcade, .home-main, .home-more, button, input, a, .pop-menu')) return;
       e.preventDefault(); // no text selection while dragging
       const x0 = e.clientX, y0 = e.clientY, add = e.shiftKey || e.metaKey || e.ctrlKey, before = new Set(picked);
       let box = null;
@@ -435,7 +435,9 @@ class App {
           const ko = this.doc.clips.find(c => c.versus === b.versus && c.element?.kind === 'vsKO'); return ko && b.start + k.t > ko.start + 1; });
         // (1.23) built before the sound effects had a level (all of them, loud): built again with just the slam, quieter
         const oldSfx = (this.doc?.versusList || []).some(v => v.sections && !v.sfxLevel);
-        if ((loose || manyShatters || noKO || lateKO || oldSfx) && sections) v.relineVersus(this, { quiet: true }).then(n => { if (n) toast(oldSfx && !loose ? 'Versus video built again: the sound effects are just the slam now, and quieter (the Versus box sets how many, how loud, or your own).' : manyShatters && !loose ? 'Versus graphics built again: the glass shatter is now only near the end (the Versus box can put it back on every round).' : 'Versus graphics and sounds lined up with your ⚔ rounds again, and locked together so they stay in sync.', 6000); });
+        // (1.23) a versus piece that ended up off its own track (dragged over another, before that was stopped)
+        const stray = (this.doc?.clips || []).some(c => { if (!c.versus || c.type !== 'element') return false; const t = this.doc.tracks.find(k => k.id === c.track); return t && !t.versus && !t.character; });
+        if ((loose || manyShatters || noKO || lateKO || oldSfx || stray) && sections) v.relineVersus(this, { quiet: true }).then(n => { if (n) toast(oldSfx && !loose ? 'Versus video built again: the sound effects are just the slam now, and quieter (the Versus box sets how many, how loud, or your own).' : manyShatters && !loose ? 'Versus graphics built again: the glass shatter is now only near the end (the Versus box can put it back on every round).' : 'Versus graphics and sounds lined up with your ⚔ rounds again, and locked together so they stay in sync.', 6000); });
         else if (loose) this.commit(d => { v.groupVersusSounds(d); });
         v.upgradeProject(this);
       }), 900);
@@ -1609,6 +1611,15 @@ class App {
       case 'auto-captions': return autoCaptions(this);
       case 'talking-text': return openTalkingText(this);
       case 'bleep': return openBleep(this);
+      // (1.23) bleep or mute a word by hand (In–Out, or at the playhead), on a Censor track under the voice
+      case 'censor-bleep': return import('./bleep.js').then(b => b.censorHere(this, 'bleep'));
+      case 'censor-mute': return import('./bleep.js').then(b => b.censorHere(this, 'mute'));
+      // (1.23) screen reading (VisionPsy2, on this Mac): private details to blur; names from the screen; the description
+      // (1.23) ◐ SPOTLIGHT: which window is lit, by hand
+      case 'spotlight': { const b = document.querySelector('#toolstrip .vs-spot-key'), r = b?.getBoundingClientRect(); return import('./versus.js').then(v => v.spotlightMenu(this, r ? r.left : 200, r ? r.bottom + 4 : 200)); }
+      case 'privacy-check': return import('./screenread.js').then(r => r.privacyCheck(this));
+      case 'names-from-screen': return import('./screenread.js').then(r => r.namesFromScreen(this));
+      case 'youtube-description': return import('./screenread.js').then(r => r.youtubeDescriptionDialog(this));
       case 'make-vertical': return this.makeVertical();
       case 'auto-edit': return openAutoEdit(this);
       case 'transitions': return openTransitions(this);

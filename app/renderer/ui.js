@@ -86,7 +86,7 @@ export function resetHints() {
 
 /** Opens a modal; returns { close, body, root }. buttons: [{ label, cls, onClick(close) }]. */
 /** Move box by dragging handle (its title bar). Double-click the title bar to put it back. */
-export function dragBy(box, handle) {
+export function dragBy(box, handle, { onOut } = {}) {
   handle.classList.add('drag-handle');
   handle.title ||= 'Drag to move · double-click to put it back';
   const skip = e => e.target.closest('button, input, select, textarea, a, label');
@@ -96,6 +96,8 @@ export function dragBy(box, handle) {
     const [tx = 0, ty = 0] = (box.style.translate || '').split(' ').map(v => parseFloat(v) || 0);
     const r = box.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY;
     const mv = ev => {
+      // (1.23) dragged out past the window's edge: it goes on in a window of its own, anywhere on the screen
+      if (onOut && (ev.clientX < 4 || ev.clientX > innerWidth - 4 || ev.clientY > innerHeight - 4)) { up(); onOut(ev, ev.screenX - (x0 - r.left), ev.screenY - (y0 - r.top)); return; }
       // keep the title bar on screen
       const dx = Math.max(80 - r.right, Math.min(innerWidth - 80 - r.left, ev.clientX - x0));
       const dy = Math.max(-r.top, Math.min(innerHeight - 40 - r.top, ev.clientY - y0));
@@ -115,23 +117,29 @@ export function dragBy(box, handle) {
  * Same { close, body, root, foot } back, plus win.
  */
 const openPanels = new Map();
-export function panelWindow(name, title, body, buttons = [], { width = 1040, height = 720, onClose } = {}) {
+export function panelWindow(name, title, body, buttons = [], { width = 1040, height = 720, onClose, at: atScreen = null } = {}) {
   openPanels.get(name)?.close();
   const key = 'reel.panel.' + name;
   let at = null; try { at = JSON.parse(localStorage.getItem(key) || 'null'); } catch { /* where macOS puts it */ }
-  const w0 = Math.round(at?.w || width), h0 = Math.round(at?.h || height);
+  if (atScreen) at = { ...(at || {}), x: atScreen.x, y: atScreen.y }; // (1.23) where it was dragged out to
+  const w0 = Math.round(atScreen?.w || at?.w || width), h0 = Math.round(atScreen?.h || at?.h || height);
   const place = at && Number.isFinite(at.x) ? `,left=${Math.round(at.x)},top=${Math.round(at.y)}` : '';
   let w = null;
   try { w = window.open('about:blank', 'reel-panel-' + name, `width=${w0},height=${h0}${place}`); } catch { w = null; }
   if (!w || !w.document) return modal(title, body, buttons, { wide: true, onClose });
   const d = w.document;
   d.title = title;
-  // the editor's look: its style sheets, theme and skin
+  // the editor's look: its style sheets, theme and skin. (1.23) The page stays hidden (dark) until they've loaded, so
+  // it never flashes up as plain, unstyled text first
+  const hide = d.createElement('style'); hide.textContent = 'html{visibility:hidden;background:#1b1b1d}'; d.head.append(hide);
+  const loads = [];
   for (const n of document.querySelectorAll('link[rel="stylesheet"], style')) {
     const c = d.importNode(n, true);
-    if (c.tagName === 'LINK') c.href = n.href; // whole address: the new page has none of its own
+    if (c.tagName === 'LINK') { c.href = n.href; loads.push(new Promise(res => { c.addEventListener('load', res, { once: true }); c.addEventListener('error', res, { once: true }); })); } // whole address: the new page has none of its own
     d.head.append(c);
   }
+  const reveal = () => { try { hide.remove(); } catch { /* closed */ } };
+  Promise.race([Promise.all(loads), new Promise(res => setTimeout(res, 1500))]).then(reveal);
   for (const a of document.documentElement.attributes) d.documentElement.setAttribute(a.name, a.value);
   d.documentElement.classList.add('panel-win');
   d.body.className = document.body.className;
@@ -168,16 +176,29 @@ export function panelWindow(name, title, body, buttons = [], { width = 1040, hei
   return h;
 }
 
-export function modal(title, body, buttons = [], { wide = false, onClose } = {}) {
+export function modal(title, body, buttons = [], { wide = false, onClose, window: ownWindow = false, name = null } = {}) {
+  // (1.23) a box that can go in a window of its own (opened so, or with ⧉, or dragged out past Reel's edge): then it
+  // moves anywhere on the screen, outside Reel's window too
+  const key = name || 'm-' + String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20);
+  if (ownWindow && !window.__inlineWindows) return panelWindow(key, `ProtoArt Reel · ${title}`, body, buttons, { onClose, width: wide ? 1040 : 720, height: 720 });
   try { window.focus(); } catch { /* a panel window was in front: the question shows in Reel's window */ }
   const foot = el('div', { class: 'modal-foot' });
+  let current = null; // the window it went on in
+  const popOut = (sx, sy) => {
+    const r = box.getBoundingClientRect();
+    back.remove(); document.removeEventListener('keydown', onKey, true);
+    current = panelWindow(key, `ProtoArt Reel · ${title}`, body, buttons, { onClose, at: { x: Math.round(sx ?? (window.screenX + r.left)), y: Math.round(sy ?? (window.screenY + r.top)), w: Math.round(r.width + 24), h: Math.round(r.height + 40) } });
+    out.root = current.root; out.foot = current.foot;
+  };
   const box = el('div', { class: 'modal' + (wide ? ' wide' : '') },
-    el('div', { class: 'modal-head' }, el('h2', { text: title }), el('div', { class: 'spacer' }), el('button', { class: 'mini', text: '×', title: 'Close', onclick: () => close() })),
+    el('div', { class: 'modal-head' }, el('h2', { text: title }), el('div', { class: 'spacer' }),
+      el('button', { class: 'mini', text: '⧉', title: 'Open in a window of its own (move it anywhere on the screen; or drag it out past Reel’s edge)', onclick: () => popOut() }),
+      el('button', { class: 'mini', text: '×', title: 'Close', onclick: () => close() })),
     el('div', { class: 'modal-body' }, body), foot);
   screwCorners(box, 11, 8);
-  dragBy(box, box.querySelector('.modal-head'));
+  dragBy(box, box.querySelector('.modal-head'), { onOut: (ev, sx, sy) => popOut(sx, sy) });
   const back = el('div', { class: 'backdrop' }, box);
-  const close = () => { back.remove(); document.removeEventListener('keydown', onKey, true); if (onClose) onClose(); };
+  const close = () => { if (current) { current.close(); return; } back.remove(); document.removeEventListener('keydown', onKey, true); if (onClose) onClose(); };
   const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
   document.addEventListener('keydown', onKey, true);
   for (const b of buttons) {
@@ -187,7 +208,8 @@ export function modal(title, body, buttons = [], { wide = false, onClose } = {})
   }
   if (!buttons.length) foot.remove();
   $('#modal-root').append(back);
-  return { close, body, root: box, foot };
+  const out = { close, body, root: box, foot };
+  return out;
 }
 
 /**

@@ -4,7 +4,7 @@
 // takes them all out; ⌘Z undoes either. Auto Edit does the same as one of its parts.
 import { el, modal, toast } from './ui.js';
 import { newMediaClip, addTrack, uid } from './model.js';
-import { swearRanges, applyBleeps, unbleep, bleepTone, swearTest, starred } from './lib/profanity.js';
+import { swearRanges, applyBleeps, unbleep, bleepTone, swearTest, starred, addCensor, removeCensor } from './lib/profanity.js';
 import { timelineWords, trackSelect, LANGS, speechPrefs } from './transcript.js';
 import { wavHeader } from './voiceover.js';
 
@@ -18,7 +18,7 @@ const listOf = s => String(s || '').split(/[\s,;]+/).map(x => x.trim()).filter(B
 export const swearOpts = p => ({ level: p.level, extra: listOf(p.extra), allow: listOf(p.allow) });
 
 /** The tone's media (made once per project, 3 s of 1 kHz, kept in its media folder). */
-async function toneMedia(app) {
+export async function toneMedia(app) {
   const have = app.doc.media.find(m => m.bleepTone);
   if (have) return have;
   const RATE = 48000, mono = bleepTone(3, RATE), n = mono.length, buf = new Float32Array(n * 2);
@@ -87,4 +87,39 @@ export async function openBleep(app) {
       } catch (e) { status.textContent = e.message; busy = false; btn.disabled = false; }
     } },
   ]);
+}
+
+/**
+ * (1.23) Bleep (or mute) a stretch by hand: the In–Out range where it falls on the clip, else what's under the
+ * playhead (the word there when the captions have its timing, else about half a second). Its sound clips: the selected
+ * ones (else the one under the playhead with sound). The bleep goes on a Censor track under the voice's track.
+ */
+export async function censorHere(app, mode = 'bleep', clipIds = null, at = null) {
+  const d = app.doc; if (!d) return;
+  const t = at ?? app.player?.time ?? 0;
+  const sounds = c => c.type === 'media' && !c.versus && c.style !== 'censor' && c.style !== 'auto-bleep' && (d.media.find(m => m.id === c.media)?.hasAudio || d.media.find(m => m.id === c.media)?.kind === 'audio');
+  let picked = (clipIds || app.selection.clips).map(id => d.clips.find(c => c.id === id)).filter(c => c && sounds(c));
+  const rg = d.range && d.range.out > (d.range.in || 0) ? d.range : null;
+  let t0, t1;
+  if (rg && rg.out - rg.in <= 60 && (!picked.length || picked.some(c => c.start < rg.out && c.start + c.duration > rg.in))) { t0 = rg.in; t1 = rg.out; }
+  else {
+    // a word under the playhead in the captions (their words timed), else about half a second around it
+    const cap = (d.captions || []).find(c => c.t <= t && c.end >= t && Array.isArray(c.words));
+    const w = cap?.words.find(x => x.t <= t && x.end >= t) || null;
+    t0 = w ? w.t : t - 0.25; t1 = w ? w.end : t + 0.35;
+  }
+  if (!picked.length) picked = d.clips.filter(c => sounds(c) && c.start <= t0 && c.start + c.duration >= t1 - 0.01).slice(0, 1);
+  if (!picked.length) { toast('Select the clip with the voice (or put the playhead on it), mark the word with In and Out (I and O), then bleep.', 6000); return; }
+  const tone = mode === 'bleep' ? await toneMedia(app) : null;
+  let id = null;
+  app.commit(doc => { id = addCensor(doc, t0, t1, picked.map(c => c.id), { mode, tone, newClip: newMediaClip, addTrack, uid }); });
+  if (!id) { toast('Nothing to bleep there: put the In and Out around the word, on the clip with the voice.', 5000); return; }
+  toast(`${mode === 'bleep' ? '📢 Bleeped' : '🔇 Muted'} ${(t1 - t0).toFixed(2)} s${mode === 'bleep' ? ' (on the Censor track)' : ''}. Right-click it to take it out; ⌘Z undoes it.`, 5000);
+}
+
+/** (1.23) Takes a bleep you put on by hand out again: the tone, and the voice back. */
+export function uncensor(app, id) {
+  let ok = false;
+  app.commit(d => { ok = removeCensor(d, id); });
+  toast(ok ? 'Bleep taken out: the voice is back.' : 'That bleep was already gone.', 3000);
 }

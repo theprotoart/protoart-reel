@@ -65,12 +65,37 @@ export function mountArcade(host, onStart) {
   const next = el('button', { class: 'ac-arrow', type: 'button', text: '›', 'aria-label': 'The next style', onclick: () => go(at + 1) });
   const dots = el('div', { class: 'ac-dots' }, ...STORIES.map((s, i) => el('button', { type: 'button', 'aria-label': s.name, onclick: () => go(i) })));
   const root = el('div', { class: 'arcade', tabindex: '0', 'aria-label': 'Pick a style of video' },
-    el('div', { class: 'ac-head' }, el('span', { class: 'engr', text: 'Pick a style' }), el('small', { text: 'Slide along, then START: Reel sets it up and walks you through recording it' })),
+    el('div', { class: 'ac-head' }, el('span', { class: 'engr', text: 'Pick a style' }), el('small', { text: 'Turn it round, then START: Reel sets it up and walks you through recording it' })),
     el('div', { class: 'ac-stage' }, prev, el('div', { class: 'ac-window' }, track), next),
     el('div', { class: 'ac-foot' }, el('div', { class: 'ac-label' }, title, sub), dots, start));
+  // (1.23) a merry-go-round: the styles go round in a ring, the one at the front big and lit, the others smaller and
+  // dimmer as they go round behind it (they hide behind each other rather than sliding sideways). The ring turns the
+  // short way round, so going from the last to the first turns one step on.
+  const N = STORIES.length, R = 205, DEPTH = 0.42;
+  let shown = 0, raf = 0;
+  const place = a => cabs.forEach((c, k) => {
+    const th = (k - a) * 2 * Math.PI / N, x = Math.sin(th) * R, z = Math.cos(th); // z: 1 at the front, −1 at the back
+    const sc = 1 - (1 - z) / 2 * DEPTH, dim = 1 - (1 - z) / 2 * 0.75;
+    c.style.transform = `translateX(${x.toFixed(1)}px) translateY(${((1 - z) * -14).toFixed(1)}px) scale(${sc.toFixed(3)})`;
+    c.style.filter = `brightness(${dim.toFixed(3)}) blur(${((1 - z) * 0.9).toFixed(2)}px)`;
+    c.style.zIndex = String(Math.round(z * 100) + 100);
+    c.style.opacity = String(Math.max(0.35, 0.55 + z * 0.45));
+  });
+  const turnTo = target => {
+    cancelAnimationFrame(raf);
+    const from = shown, t0 = performance.now(), dur = 520;
+    const ease = t => 1 - Math.pow(1 - t, 3);
+    const step = now => { const t = Math.min(1, (now - t0) / dur); shown = from + (target - from) * ease(t); place(shown); if (t < 1) raf = requestAnimationFrame(step); };
+    raf = requestAnimationFrame(step);
+  };
+  let target = 0;
   function go(i) {
-    at = (i + STORIES.length) % STORIES.length;
-    cabs.forEach((c, k) => { const d = k - at; c.classList.toggle('on', d === 0); c.style.setProperty('--d', String(d)); c.style.zIndex = String(10 - Math.abs(d)); });
+    const was = at;
+    at = (i + N) % N;
+    let dlt = at - was; if (dlt > N / 2) dlt -= N; if (dlt < -N / 2) dlt += N; // the short way round
+    target += (i === was ? 0 : dlt);
+    cabs.forEach((c, k) => c.classList.toggle('on', k === at));
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { shown = target; place(shown); } else turnTo(target);
     [...dots.children].forEach((b, k) => b.classList.toggle('on', k === at));
     title.textContent = STORIES[at].name; sub.textContent = (LOOKS[STORIES[at].id] || {}).tag || STORIES[at].sub;
     root.dataset.style = STORIES[at].id;
@@ -90,7 +115,13 @@ export function mountArcade(host, onStart) {
   let x0 = null;
   track.addEventListener('pointerdown', e => { x0 = e.clientX; });
   window.addEventListener('pointerup', e => { if (x0 == null) return; const dx = e.clientX - x0; x0 = null; if (Math.abs(dx) > 50) go(at - Math.sign(dx)); });
-  go(0);
+  place(0); go(0);
+  // (1.23) folds away to one line, so your projects are in view (remembered)
+  const fold = el('button', { class: 'ac-fold', type: 'button', 'aria-expanded': 'true', onclick: () => setFolded(!root.classList.contains('folded')) });
+  const setFolded = f => { root.classList.toggle('folded', f); fold.textContent = f ? '▸ SHOW STYLES' : '▾ HIDE'; fold.setAttribute('aria-expanded', String(!f)); try { localStorage.setItem('reel.arcadeFolded', f ? '1' : ''); } catch { /* fine */ } };
+  root.querySelector('.ac-head').append(fold);
+  let was = false; try { was = localStorage.getItem('reel.arcadeFolded') === '1'; } catch { /* fine */ }
+  setFolded(was);
   host.replaceChildren(root);
   return { go, get at() { return at; } };
 }

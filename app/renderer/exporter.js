@@ -567,6 +567,8 @@ export function openExport(app, { shorts = null } = {}) {
           usual = 'drawn the usual way: this build hasn’t the Rust export helpers';
         } catch (err) {
           if (/Cancelled/.test(err.message)) { cleanup(); reject(new Error('Export cancelled.')); return; }
+          // (1.23) the export's file was closed under it: the usual way can't write it either, so say so plainly
+          if (/Unknown file handle/.test(err.message)) { cleanup(); reject(new Error('This export’s file was closed before it was written (nothing was saved). Press Export… again: it starts afresh.')); return; }
           toast(`The Rust core couldn’t draw this one (${err.message}); exporting it the usual way.`, 6000);
           usual = `drawn the usual way: the Rust core failed (${String(err.message || err).slice(0, 160)})`; // (the reason stays on the dialog, 1.15)
         }
@@ -678,8 +680,9 @@ export function openExport(app, { shorts = null } = {}) {
 
   const dlg = modal('Export', body, [
     { label: 'Close', onClick: c => { if (running) cancel(); c(); } },
+    { label: '🔒 Privacy check…', onClick: () => app.cmd('privacy-check') }, // (1.23) private details on screen, found to blur
     addBtn, batchBtn, exportBtn,
-  ], { onClose: () => { if (running) cancel(); } });
+  ], { onClose: () => { if (running) cancel(); }, window: true, name: 'export' }); // (1.23) a window of its own: anywhere on the screen, and Esc in the editor can't stop an export
   const cancel = () => {
     stopBatch = true;
     vctl?.abort();

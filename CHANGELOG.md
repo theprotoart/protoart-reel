@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.13.0 — 2026-12-21
+
+**Screen reading, on your Mac** (VisionPsy2 with llama.cpp: downloaded once when you first use it, checked against its published checksums, and nothing leaves your Mac)
+- **🔒 Privacy check** (Export, Repair, Next steps, ⌘F): looks through your recordings for email addresses, phone numbers, passwords, API keys, account numbers, addresses, names and pop-up notifications, lists what it found with times, and puts a pixelated **Privacy blur** over the ones you pick, on a Privacy track.
+- **Names from the screen:** names your rounds, parts and chapters from what's on screen.
+- **YouTube description…:** a description with your chapters, the rounds and the final score, ready to copy.
+
+**Bleep or mute a word**
+- Select the word (In–Out, or the clip) and **Bleep This Word** (⌃⌘B) or **Mute This Word**: the bleep goes on a **Censor** track right under your voice track, and the voice dips under it. **Take this bleep out** brings the voice back. Also in Sound tools and on the clip's right-click.
+
+**Windows and panels**
+- **Export opens in a window of its own**, so it can go anywhere on your desktop, and Esc in the editor can't cancel it. Any box can pop out into its own window (⧉, or drag it past the edge of Reel's window).
+- Panel windows no longer flash unstyled as they open.
+- Fixed: an "Unknown file handle" export error, where one task could close another's file; the message is clearer if it ever comes back.
+
+**Home and timeline**
+- The style carousel turns in a ring, the styles hiding behind each other, and it's narrower; **▾ HIDE** folds it away (remembered).
+- **One home screen:** the styles, **Record my screen**, **Edit a video**, Open / Empty / From template and your projects are in one panel under a slim ProtoArt Reel plate, so your projects show without scrolling.
+- **◐ SPOTLIGHT** on the tool bar (with a versus video), in the Versus box and on the spotlight's right-click: light the **left** or **right** window (or neither) from the playhead to where the light next moves, **⇄ swap** the lit window everywhere, undo your changes, or turn the spotlight off. Your choices stay through a rebuild.
+- Versus pieces stay on their own tracks: dropping one over another no longer moves it onto a new video track.
+- The comic words follow the spotlight's side at the right time.
+- Small tracks show their buttons (M, H, lock, volume) while the pointer is on the track's header.
+- **Fix & finish** (Sound, Repair) stack one per row when the Add panel is narrow, so their text no longer overlaps.
+
 ## 1.12.0 — 2026-12-16
 
 **Versus videos, round by round**

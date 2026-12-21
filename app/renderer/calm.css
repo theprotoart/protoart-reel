@@ -163,7 +163,9 @@ body.calm.editing #inspector.none-selected .insp-head, body.calm.editing #inspec
 /* Fix & finish: Sound and Repair, side by side under Add */
 .add-sub { padding-top: 8px; min-height: 20px; }
 .add-sub .engr { font-size: 11px; letter-spacing: .18em; }
-.add-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; flex: none; }
+.add-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 5px; flex: none; } /* (1.23) one per row when the panel is narrow: they overlapped */
+.add-half .add-txt b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.add-half { overflow: hidden; }
 .add-half { gap: 8px; padding: 5px 8px; }
 .add-half .add-ico { width: 26px; height: 26px; }
 .add-half .rail-ico { transform: scale(.85); }
@@ -205,10 +207,10 @@ body.calm.editing:not(.has-music) #toolstrip .remix-toggle,
 body.calm.editing:not(.has-music) #toolstrip #remix-tape,
 body.calm.editing #toolstrip #filler-scan,
 body.calm.editing:not(.has-vs) #toolstrip .vs-round-key { display: none !important; }
-body:not(.has-vs) #toolstrip .vs-resync-key { display: none !important; }
+body:not(.has-vs) #toolstrip .vs-resync-key, body:not(.has-vs) #toolstrip .vs-spot-key { display: none !important; }
 #toolstrip .vs-resync-key { color: #ffb02a; }
 body.calm.editing #toolstrip { gap: 8px; }
-body.calm.editing #toolstrip .tool-pair .tool, body.calm.editing #toolstrip .splice, body.calm.editing #toolstrip .vs-round-key, body.calm.editing #toolstrip .vs-resync-key,
+body.calm.editing #toolstrip .tool-pair .tool, body.calm.editing #toolstrip .splice, body.calm.editing #toolstrip .vs-round-key, body.calm.editing #toolstrip .vs-resync-key, body.calm.editing #toolstrip .vs-spot-key,
 body.calm.editing #toolstrip label.toggle { font-size: 12.5px; padding: 8px 14px; }
 /* a track's head: mute, hide, lock and its volume, bigger; solo, effects, keys, pan and speed are on its right-click menu */
 body.calm.editing .tl-head .th-btn.solo, body.calm.editing .tl-head .th-btn.fxbtn,
@@ -261,3 +263,4 @@ body.calm.editing #toolstrip .ins-key { font-size: 12.5px; padding: 8px 14px; }
 body.calm.editing.has-music #toolstrip .remix-toggle::after { content: 'REMIX: OFF'; margin-left: 6px; opacity: .65; font: 700 12px var(--font-engrave, system-ui); letter-spacing: .12em; }
 body.calm.editing.has-music #toolstrip .remix-toggle { display: inline-flex; align-items: center; }
 body.calm.editing.has-music #toolstrip .remix-toggle:has(input:checked)::after { content: 'REMIX: ON'; opacity: 1; color: #ffc24a; }
+#toolstrip .vs-spot-key { color: #ffe27a; }

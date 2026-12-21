@@ -38,7 +38,7 @@ function standIn(answers) {
   });
 }
 
-export async function openEditor(chromium, { answers = {}, doc = null, size = { width: 1600, height: 1000 }, layout = 'classic' } = {}) {
+export async function openEditor(chromium, { answers = {}, doc = null, size = { width: 1600, height: 1000 }, layout = 'classic', ownWindows = false } = {}) {
   const srv = http.createServer((q, r) => {
     const u = decodeURIComponent(new URL(q.url, 'http://x').pathname);
     const f = path.join(ROOT, u === '/' ? 'index.html' : u);
@@ -57,6 +57,9 @@ export async function openEditor(chromium, { answers = {}, doc = null, size = { 
   await page.exposeFunction('__answerFn', (name, args) => fns[name](...args));
   await page.addInitScript(names => { window.__fnAnswers = names; }, Object.keys(fns));
   await page.addInitScript(standIn, plain);
+  // (the dialogs that open in a window of their own, Export: in the page here, where the tests can reach them;
+  // a test that wants the window sets ownWindows: true)
+  if (!ownWindows) await page.addInitScript(() => { window.__inlineWindows = true; });
   // (most tests drive the classic layout; a new user gets the new one: layout: null for that)
   if (layout) await page.addInitScript(l => { if (!sessionStorage.getItem('__laid')) { localStorage.setItem('reel.layout', l); sessionStorage.setItem('__laid', '1'); } }, layout);
   page.setDefaultTimeout(20000);

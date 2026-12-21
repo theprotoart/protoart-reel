@@ -39,31 +39,33 @@
 
 <!-- Home -->
 <section id="home" class="view">
-  <div class="home-hero">
+  <!-- (1.23) one console: a slim plate on top, then the styles, Record and Edit, and your projects, all in one panel -->
+  <div class="home-hero slim">
     <div class="hero-plate">
       <div class="hero-title">ProtoArt<b>REEL</b></div>
       <div class="hero-model">MODEL PR-1 · SCREEN STUDIO · RECORD · EDIT · MIX · MASTER · THUMBNAIL</div>
-      <div class="hero-sub">Record your screen, camera and sound. Edit and mix. Master for export. Make thumbnails and pictures with ERNIE.</div>
-      <div class="hero-buttons">
-        <div class="home-main">
-          <button id="home-edit" class="home-big role-add" title="Pick a video on your Mac and start editing it"><span class="hb-icon">🎬</span><b>EDIT A VIDEO</b><small>Pick a video from your Mac</small></button>
-          <button id="home-record" class="home-big role-rec" title="Record your screen, camera and microphone"><span class="hb-icon">●</span><b>RECORD MY SCREEN</b><small>Screen, camera and microphone</small></button>
-        </div>
-        <div class="home-more">
-          <button id="home-open" class="hw">OPEN A PROJECT…</button>
-          <button id="home-new" class="hw">EMPTY PROJECT</button>
-          <button id="home-template" class="hw" title="Start from a TikTok, YouTube or Instagram template, or one you saved (File › Save as Template)">FROM TEMPLATE…</button>
-        </div>
-      </div>
-      <p class="home-drop note">Or just <b>drag a video file onto this window</b>. ScreenFlow projects, pictures and sound work too.</p>
     </div>
   </div>
-  <div id="home-arcade"></div>
-  <div class="projects-head"><h3 class="engr">Projects</h3>
-    <button class="hw" id="proj-pickmode" title="Pick several projects to delete at once">SELECT…</button><span class="engr small sel-hint">or drag across · ⌘-click / ⇧-click · ⌫ to trash</span>
-    <div id="proj-selbar" class="hidden"><span id="proj-selcount"></span>
-      <button class="hw" id="proj-sel-all">SELECT ALL</button><button class="hw" id="proj-sel-none">CLEAR</button><button class="hw red" id="proj-sel-trash">MOVE TO TRASH…</button></div></div>
-  <div id="recent" class="recent-grid"></div>
+  <div id="home-console">
+    <div id="home-arcade"></div>
+    <div class="home-main">
+      <button id="home-record" class="home-big role-rec" title="Record your screen, camera and microphone"><span class="hb-icon">●</span><span class="hb-txt"><b>RECORD MY SCREEN</b><small>Screen, camera and microphone</small></span></button>
+      <button id="home-edit" class="home-big role-add" title="Pick a video on your Mac and start editing it"><span class="hb-icon">🎬</span><span class="hb-txt"><b>EDIT A VIDEO</b><small>Pick a video from your Mac</small></span></button>
+    </div>
+    <div class="home-more">
+      <button id="home-open" class="hw">OPEN A PROJECT…</button>
+      <button id="home-new" class="hw">EMPTY PROJECT</button>
+      <button id="home-template" class="hw" title="Start from a TikTok, YouTube or Instagram template, or one you saved (File › Save as Template)">FROM TEMPLATE…</button>
+      <span class="home-drop note">or <b>drag a video onto this window</b> (ScreenFlow projects, pictures and sound too)</span>
+    </div>
+    <div class="home-projects">
+      <div class="projects-head"><h3 class="engr">Projects</h3>
+        <button class="hw" id="proj-pickmode" title="Pick several projects to delete at once">SELECT…</button><span class="engr small sel-hint">or drag across · ⌘-click / ⇧-click · ⌫ to trash</span>
+        <div id="proj-selbar" class="hidden"><span id="proj-selcount"></span>
+          <button class="hw" id="proj-sel-all">SELECT ALL</button><button class="hw" id="proj-sel-none">CLEAR</button><button class="hw red" id="proj-sel-trash">MOVE TO TRASH…</button></div></div>
+      <div id="recent" class="recent-grid"></div>
+    </div>
+  </div>
 </section>
 
 <!-- Editor -->
@@ -113,6 +115,7 @@
     <button class="tool part-key" data-cmd="part-here" title="A new step (or chapter, part, moment) here: its title, and everything after it moves over if you put a recording in">＋ STEP</button>
     <button class="tool vs-round-key" data-cmd="versus-round" title="Versus round: the clip you've selected (or the section at the playhead) becomes a round: ROUND splash, who won, the energy bars and the results">⚔ VS ROUND</button>
     <button class="tool vs-resync-key" data-cmd="versus-reline" title="Resync graphics &amp; sounds: puts every versus graphic and its sound back in line with your ⚔ rounds">⟲ RESYNC</button>
+    <button class="tool vs-spot-key" data-cmd="spotlight" title="Spotlight: which window is lit, here or everywhere (swap it, light the other one, or turn it off)">◐ SPOTLIGHT</button>
     </span>
     <button class="tool insert-btn" id="btn-insert" title="Add text, titles, callouts, arrows, drawings, captions, speech, actions or markers">+ INSERT ▾</button>
     <button class="tool pip-key" data-cmd="pip" title="Picture in picture: the selected video or picture small in a corner over the main video (press again for the next corner). The inspector has a corner for each, and FULL to undo it.">▣ PiP</button>

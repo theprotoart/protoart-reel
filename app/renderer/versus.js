@@ -3,7 +3,7 @@
 // results and the winner (your character only if you add it), and the sounds to go with them. Every piece is an
 // ordinary clip (tagged versus) on three tracks of its own (only versus pieces go on them, and they stay there);
 // changing a winner or a name builds them again, and Repair puts back any that went missing.
-import { el, toast, modal } from './ui.js';
+import { el, toast, modal, popMenu } from './ui.js';
 import { uid, newElementClip, addTrack } from './model.js';
 import { sfxMedia, placeSfx } from './fxlibrary.js';
 import { hypeRow } from './hype.js';
@@ -11,7 +11,7 @@ import { hypeOf, hypeLevel } from './lib/hype.js';
 import { openGap } from './model.js';
 import { KITS } from './lib/stylekit.js';
 import { versusPose } from './characters.js';
-import { VS, roundSpans, tally, scoreSteps, tableRows, pointerSides, clipRect, versusLayout, sidesOf, refitRounds, winnersFromTable, lineUpRounds, highlightList } from './lib/versus.js';
+import { VS, roundSpans, tally, scoreSteps, tableRows, pointerSides, spotSides, clipRect, versusLayout, sidesOf, refitRounds, winnersFromTable, lineUpRounds, highlightList } from './lib/versus.js';
 
 const TRACKS = { titles: 'Versus · titles', fx: 'Versus · effects', score: 'Versus · score', spot: 'Versus · spotlight' }; // (1.23: effects: the shatters, the K.O., the hits)
 // (1.22) heavy: bass-led hits and slams, a soft low swoosh (quiet), a little sparkle on the winner
@@ -88,6 +88,45 @@ export function syncSections(app) {
     if (!rounds.length) { clearVersus(app, { ask: false, only: v.id }); continue; }
     buildVersus(app, structuredClone(v), { quiet: true, fromLabels: true, fold: true }).catch(e => toast(`Couldn’t update the versus video: ${e.message}`, 6000));
   }
+}
+
+/**
+ * (1.23) ◐ SPOTLIGHT (the tool bar, and right-click on the spotlight): which window is lit, set by hand. "Here" is
+ * the stretch the playhead is in, from where the light last moved to where it moves next. Swap the two everywhere,
+ * or turn the spotlight off. Kept with the versus video, so a rebuild keeps your choices.
+ */
+export function spotlightMenu(app, x, y) {
+  const d = app.doc; if (!d) return;
+  const t = app.player?.time ?? 0;
+  const spot = d.clips.find(c => c.versus && c.element?.kind === 'vsSpot' && c.start <= t && t < c.start + c.duration)
+    || d.clips.find(c => c.versus && c.element?.kind === 'vsSpot');
+  const v = (d.versusList || []).find(b => b.id === spot?.versus) || (d.versusList || []).find(b => b.sections) || null;
+  if (!v) { toast('No versus video here yet: ⚔ VS ROUND starts one.', 4000); return; }
+  const e = spot?.element || {};
+  const leftIs = Array.isArray(e.ra) && Array.isArray(e.rb) ? (e.ra[0] <= e.rb[0] ? 'a' : 'b') : 'a';
+  const rightIs = leftIs === 'a' ? 'b' : 'a';
+  // the stretch the playhead is in
+  let seg = null;
+  if (spot && spot.start <= t && t < spot.start + spot.duration) {
+    const sides = Array.isArray(e.sides) ? e.sides : [], lt = t - spot.start;
+    let i = -1; for (let k = 0; k < sides.length; k++) if (sides[k][0] <= lt + 1e-6) i = k;
+    const a = i >= 0 ? sides[i][0] : 0, b = i + 1 < sides.length ? sides[i + 1][0] : spot.duration;
+    seg = { t0: spot.start + a, t1: spot.start + b, now: i >= 0 ? sides[i][1] : '' };
+  }
+  const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  const redo = (change, msg) => { const cfg = structuredClone(v); change(cfg); buildVersus(app, cfg, { quiet: true }).then(() => toast(msg, 3500)).catch(err => toast(`Couldn’t change the spotlight: ${err.message}`, 5000)); };
+  const here = (side, label) => seg ? [`${seg.now === side ? '✓ ' : ''}${label} here (${fmt(seg.t0)}–${fmt(seg.t1)})`, () => redo(c => { c.spotOff = false; (c.spotFixes ||= []).push({ t0: seg.t0, t1: seg.t1, side }); }, `${label} from ${fmt(seg.t0)} to ${fmt(seg.t1)}.`)] : null;
+  popMenu(x, y, [
+    here(leftIs, 'Light the LEFT window'),
+    here(rightIs, 'Light the RIGHT window'),
+    here('', 'Light neither'),
+    seg ? null : ['(Put the playhead in the video to change the light there)', () => {}],
+    null,
+    [`${v.spotSwap ? '✓ ' : ''}⇄ Swap the lit window everywhere`, () => redo(c => { c.spotSwap = !c.spotSwap; }, v.spotSwap ? 'Spotlight back the way the pointer went.' : 'Spotlight swapped: the other window is lit everywhere.')],
+    v.spotFixes?.length ? [`Undo my spotlight changes (${v.spotFixes.length})`, () => redo(c => { delete c.spotFixes; }, 'Spotlight back to following the pointer.')] : null,
+    [v.spotOff ? 'Turn the spotlight on' : 'Turn the spotlight off', () => redo(c => { c.spotOff = !c.spotOff; }, v.spotOff ? 'Spotlight on.' : 'Spotlight off.')],
+    spot ? ['Show the spotlight’s settings', () => { app.select([spot.id], null); app.player?.seek?.(Math.max(spot.start, Math.min(t, spot.start + spot.duration - 0.05))); }] : null,
+  ]);
 }
 
 /** (1.23) Every versus video built again from its ⚔ sections: graphics and their sounds put back in line with them. */
@@ -335,6 +374,7 @@ export function versusPanel(app, clip) {
       cfg.sections ? el('span', { class: 'note vs-sec-note', text: 'Each round is a ⚔ section on the ruler: drag it, drag its ends, double-click to rename, right-click for who won. The graphics follow.' }) : el('button', { class: 'tool hw amber', type: 'button', text: '⟲ LINE UP EVERYTHING', title: 'Everything back in place: each round where its clips are now (or where you dragged its ROUND splash), the splashes, energy bars and results with it, any missing piece put back', onclick: () => lineUp(app) }),
       // (1.23) up top with the other fix: everything back in line with the rounds
       cfg.sections ? el('button', { class: 'tool hw amber vs-resync', type: 'button', text: '⟲ RESYNC GRAPHICS & SOUNDS', title: 'Every graphic and its sounds put back in line with your ⚔ rounds (if anything drifted)', onclick: () => relineVersus(app) }) : null,
+      el('button', { class: 'tool vs-spot-btn', type: 'button', text: `◐ SPOTLIGHT${cfg.spotOff ? ': OFF' : cfg.spotSwap ? ': SWAPPED' : ''}…`, title: 'Which window is lit: the other one here, swapped everywhere, or off', onclick: ev => { const r = ev.currentTarget.getBoundingClientRect(); spotlightMenu(app, r.left, r.bottom + 4); } }), // (1.23)
       el('button', { class: 'tool', type: 'button', text: 'CLEAR ALL ROUNDS…', title: 'Take every round and versus graphic out of the project (⌘Z puts it back)', onclick: () => clearVersus(app) })),
     el('p', { class: 'note', text: 'Who won each round (— : not decided yet). The energy bars, results and winner change with it. × takes a round out.' }),
     ...cfg.rounds.map((r, i) => el('div', { class: 'row vs-prow' },
@@ -606,7 +646,9 @@ async function buildVersusNow(app, cfg, opts = {}) {
     sfx(cfg.rounds.filter(r => r.winner === 'a' || r.winner === 'b').map(r => ({ id: 'punch', at: r.t1 - VS.settle, vol: 0.85 }))); // (the energy bar takes the hit)
     // the spotlight: the window the pointer was over (its sides are the windows, whichever side each shows on)
     const sp = take.free ? (cfg.recId ? takeOf(d, cfg.recId) : null) : take;
-    const sides = ptr && sp?.b && sp.ma && !sp.sides ? pointerSides(ptr, sp.a, sp.ma.cursorOffset || 0, sp.t0, sp.t1) : [];
+    const sides0 = ptr && sp?.b && sp.ma && !sp.sides ? pointerSides(ptr, sp.a, sp.ma.cursorOffset || 0, sp.t0, sp.t1) : [];
+    // (1.23) the spotlight as you set it (SPOTLIGHT on the tool bar): swapped, lit by hand here and there, or off
+    const sides = sp?.b && sp.ma && !cfg.spotOff ? spotSides(sides0.length ? sides0 : [[0, '']], { swap: !!cfg.spotSwap, fixes: cfg.spotFixes || [], from: sp.t0, to: sp.t1 }) : [];
     // (1.23) comic words on clicks (Hype, or COMIC WORDS on): one every few seconds at most, over the window clicked in
     if (big && comic && ptr?.clicks?.length && sp?.a && sp.ma) {
       const off = sp.ma.cursorOffset || 0, inn = sp.a.in || 0, spd = sp.a.speed || 1, tl = ms => sp.a.start + (ms / 1000 - off - inn) / spd;
@@ -614,13 +656,13 @@ async function buildVersusNow(app, cfg, opts = {}) {
       for (const c of ptr.clicks) {
         if (c[1] === 'u' || n >= 24) continue;
         const t = tl(c[0]); if (t < sp.t0 + 1 || t > sp.t1 - 1 || t - last < 4 || busy.some(([a, b]) => t > a && t < b)) continue;
-        let side = ''; for (const [st, sd] of sides) if (st <= t) side = sd;
+        let side = ''; for (const [st, sd] of sides) if (sp.t0 + st <= t) side = sd; // (sides count from the take's start)
         const onL = side ? side === L : true;
         put('fx', t, 0.75, 'comicWord', { text: WORDS[n % WORDS.length], accent: cfg[side || L].color === '#ffffff' ? '#ffd23f' : '#ffd23f' }, { x: onL ? 0.25 : 0.75, y: 0.3, scale: 0.42 }, `Versus · ${WORDS[n % WORDS.length]}`);
         last = t; n++;
       }
     }
-    if (sides.length) put('spot', sp.t0, sp.t1 - sp.t0, 'vsSpot', { sides, ra: clipRect(W, H, sp.ma.width || W, sp.ma.height || H, sp.a.props), rb: clipRect(W, H, sp.mb.width || W, sp.mb.height || H, sp.b.props), colA: cfg.a.color, colB: cfg.b.color }, undefined, 'Versus · spotlight');
+    if (sides.length && sides.some(([, sd]) => sd)) put('spot', sp.t0, sp.t1 - sp.t0, 'vsSpot', { sides, ra: clipRect(W, H, sp.ma.width || W, sp.ma.height || H, sp.a.props), rb: clipRect(W, H, sp.mb.width || W, sp.mb.height || H, sp.b.props), colA: cfg.a.color, colB: cfg.b.color }, undefined, 'Versus · spotlight');
     // the results, then the winner
     const wcol = win === 'tie' ? '#ffd60a' : cfg[win].color;
     const st = tally(cfg.rounds), perfect = win !== 'tie' && st[win] === cfg.rounds.length && cfg.rounds.length > 1;

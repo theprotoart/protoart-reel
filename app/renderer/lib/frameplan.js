@@ -62,6 +62,8 @@ export function framePlan(doc, t, W, H, size = m => ({ w: m.width || 0, h: m.hei
       // a title or graphic with them: it and those under it go into a slot, the effects over that (after the pictures)
       if (fqInk) { overFx.push({ id: k.id, ink: fqInk, dip: qDip }); overlay = true; }
       // a blurring call-out (1.13): the core blurs round it (overlay.rs), where the editor's drawing says
+      // (1.23) a Privacy blur pixelates what's under it: the editor draws those frames whole
+      if (k.type === 'callout' && k.callout?.privacy && q.opacity > 0.001) return { why: 'a Privacy blur' };
       if (k.type === 'callout' && (k.callout?.blur || 0) > 0) blur = true;
       // (1.21) its dimming drawn by the core, not sent as a whole frame's picture
       if (k.type === 'callout' && (k.callout?.dim || 0) > 0) needs21 = true;

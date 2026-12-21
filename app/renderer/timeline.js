@@ -275,6 +275,11 @@ export class Timeline {
       c.versus ? ['⟲ Line up the versus video (everything back in place)', () => app.cmd('versus-lineup')] : null,
       c.versus ? ['⟲ Resync graphics & sounds', () => app.cmd('versus-reline')] : null,
       c.versus ? ['Clear all the versus graphics…', () => app.cmd('versus-clear')] : null,
+      // (1.23) bleep or mute a word: the In–Out where it's on this clip, else about half a second where you clicked
+      audioish && !c.versus && c.style !== 'censor' && c.style !== 'auto-bleep' ? ['📢 Bleep this word (In–Out, or here)', () => import('./bleep.js').then(b => b.censorHere(app, 'bleep', [c.id], t))] : null,
+      audioish && !c.versus && c.style !== 'censor' && c.style !== 'auto-bleep' ? ['🔇 Mute this word (In–Out, or here)', () => import('./bleep.js').then(b => b.censorHere(app, 'mute', [c.id], t))] : null,
+      c.element?.kind === 'vsSpot' ? ['◐ Spotlight: light the other window here, swap, or off…', () => import('./versus.js').then(v => { app.player.seek(Math.max(c.start, Math.min(t, c.start + c.duration - 0.05))); v.spotlightMenu(app, e.clientX, e.clientY); })] : null,
+      c.style === 'censor' && c.censor ? ['Take this bleep out (the voice back)', () => import('./bleep.js').then(b => b.uncensor(app, c.censor))] : null,
       null,
       ['🎨 Clip colour…', () => colorMenu(app, e.clientX, e.clientY)],
       null,
@@ -2282,6 +2287,8 @@ export class Timeline {
           if (butt && Math.abs(butt[0].start - plan[0].start) <= this.t(24)) to = butt;
           // dropped over other clips: it goes on top of them, at the time you dropped it, on a free track above
           // or on new track(s) made just above (a picture never ends up hidden underneath)
+          // (1.23) …but a versus piece never leaves its own track: over another there, it stays put
+          else if (plan.some(p => doc.clips.find(x => x.id === p.id)?.versus)) to = null;
           else to = layerPlan(doc, plan, ids, made);
         }
         if (to) for (const p of to) { const k = doc.clips.find(x => x.id === p.id); k.start = p.start; k.track = p.track; }
