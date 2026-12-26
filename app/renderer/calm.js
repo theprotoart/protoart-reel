@@ -7,6 +7,7 @@
 // Nothing about the project changes: the same commands, laid out differently. Classic layout: ⌘F › Classic layout.
 import { el } from './ui.js';
 import { hypeRow } from './hype.js';
+import { spotRow } from './spotlight.js';
 import { musicBed, videoEnd, fitSource } from './musicfit.js';
 
 const KEY = 'reel.layout';
@@ -179,6 +180,7 @@ export function finishList(app) {
     el('h3', { text: 'Next steps' }),
     el('p', { class: 'note', text: 'Click anything on the timeline to change it here.' }),
     hypeRow(app), // (1.23) the whole video's energy, one control
+    spotRow(app), // (1.23) the spotlight: left, neither or right, here
     ...shown.map(([label, sub, cmd, done]) => el('button', { class: 'calm-check' + (done ? ' done' : ''), type: 'button', 'data-cmd': cmd, onclick: () => app.cmd(cmd) },
       el('span', { class: 'cc-box', text: done ? '✓' : '' }),
       el('span', { class: 'cc-text' }, el('b', { text: label }), el('small', { text: sub })))),

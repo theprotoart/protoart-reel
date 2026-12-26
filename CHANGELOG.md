@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.14.0 — 2026-12-22
+
+**Versus with three or more (up to eight)**
+- **Contestants** in the Versus box: each one's **picture** (click it: from the project or your Mac; it goes into every versus graphic that shows them), **name** and **colour**; **＋ ADD A CONTESTANT**, and × to take one out.
+- Everyone competes each round: pick any of them as a round's winner, or Tie. The **scoreboard** becomes one row (each one's picture, name and points, a **+1** as a point lands, a crown over the leader); the **intro** brings each one in with VS between; the **results** list each round and who took it, then the points; the **winner** screen names the one with the most (or the ones level at the top).
+- The **spotlight** goes to any of them: a key for each in Next steps, and under each round in the Versus box.
+- Select **3 to 8 recordings** and **PUT IN A GRID**: under the scoreboard (3 across; 2×2; 3×2; 4×2), all starting together, each on a track of its own.
+- With three or more there are no energy bars, K.O. or glass shatter (they're head-to-head); a round won still gets its hit, splash and sounds.
+- **The pointer shows only in the window it's over**, for windows recorded on their own too: several recorded at the same time no longer all show it.
+
+- **A round's spotlight in one press:** in the Versus box, under each round's winner, **◐ Spotlight: [one] · [the other] · None** lights that window all through the round (or none). Where the round has no spotlight yet, one is put in. ⌘Z undoes it.
+- Fixed: the spotlight's frame could miss its window (the video spilling out of it) when the two windows were recorded on their own, or the spotlight was made before 1.13.1. It now finds the windows on screen at that moment, wherever they've moved, however big.
+- Fixed: choosing which window the spotlight lights (Left · Neither · Right, ⇄) could make the whole spotlight disappear. It now changes the spotlight right there, in one step (⌘Z undoes it), and is kept for later rebuilds; a rebuild that can't make the spotlight again keeps the one you had.
+- **⌥-drag a clip to copy it:** a copy stays where it was and the clip goes where you drop it (as in Finder and other editors). A copy of a versus piece (a spotlight, say) is yours: it stays on its track, a rebuild keeps it, and the spotlight keys light it right there.
+- A versus video's pieces are **locked to their own tracks**, as a character's poses are: the spotlight on Versus · spotlight, the scoreboard on Versus · score. One that strayed onto another track (a paste, a duplicate, an older version) goes back, at the same time, as soon as the project opens.
+- Fixed: a project name pasted from a web page or a chat kept its own (dark) colour and was unreadable until the project was opened again. The name takes plain words only, on one line.
+**Versus extras** (＋ INSERT, in a versus video): graphics for telling it honestly, in your versus colours, names and pictures.
+- **Stopwatch** (big for the cold open, or small in a corner through a timed round), **Age bar** (how long each has been around, with an "in a year" ghost), **Stamp** (NO SPIN), **"Made by me" tag**.
+- **The rules** ticked off one by one, a **Same-seed badge**, a **Category card** (FIRST PICTURE…), a **Speed race**, a **Fan-out** (11 upscalers), a **Memory meter** (does the model fit your Mac?), **Before / after wipe**, a **Round lost** card.
+- **Rough edges** (✗ list), the **Privacy row**, the **Weighted scorecard** (the round count, then weighted by what matters most, and the lead flips; it starts from your rounds), **Two trophies**, **Who should pick which**, the **Shared models folder**, and **Ask the viewers**.
+
+## 1.13.1 — 2026-12-21
+
+- **SPOTLIGHT: three keys** in Next steps (and the inspector): **Left · Neither · Right**, for the stretch the playhead is in, with the one lit now on. **⇄ The other window, all the way through** swaps it everywhere.
+- The spotlight **frames the windows where they are now**: moved, resized or zoomed after it was made, it follows them.
+- The spotlight follows each piece of your recordings: cut a recording, or cut the spotlight itself, and it stays on the right window (it used to start over from the beginning after a cut). Rounds recorded one by one each get theirs.
+- Fixed: changing which window is lit could make the whole spotlight disappear.
+- Projects with the old spotlight are lined up when they open.
+
 ## 1.13.0 — 2026-12-21
 
 **Screen reading, on your Mac** (VisionPsy2 with llama.cpp: downloaded once when you first use it, checked against its published checksums, and nothing leaves your Mac)

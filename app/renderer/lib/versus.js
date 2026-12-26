@@ -19,12 +19,33 @@ export function roundSpans(t0, t1, cuts = [], names = []) {
   return edges.slice(0, -1).map((a, i) => ({ name: String(names[i] || '').trim() || `Round ${i + 1}`, t0: a, t1: edges[i + 1], winner: null }));
 }
 
-/** Points so far: a tie scores nothing. override: 'a' | 'b' | 'tie' picks the overall winner whatever the points. */
+/** (1.24) Up to eight contestants: 'a' and 'b' (the first two), then 'c' to 'h'. */
+export const KEYS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+export const PALETTE = ['#2a7cff', '#ff8a1f', '#34c759', '#bf5af2', '#ff375f', '#ffd60a', '#64d2ff', '#ac8e68'];
+/** (1.24) Who is in a versus video, in order: always 'a' and 'b', then each one added after them. */
+export const playersOf = cfg => KEYS.filter((k, i) => i < 2 || cfg?.[k]?.name);
+
+/**
+ * Points so far: a tie scores nothing. override: a contestant ('a', 'b', 'c'…) or 'tie' picks the overall winner
+ * whatever the points. Returns { a, b, (c…), winner, byPoints }: the most points wins; level at the top is a tie.
+ */
 export function tally(rounds, override = 'auto') {
-  let a = 0, b = 0;
-  for (const r of rounds) { if (r.winner === 'a') a++; else if (r.winner === 'b') b++; }
-  const byPoints = a > b ? 'a' : b > a ? 'b' : 'tie';
-  return { a, b, winner: ['a', 'b', 'tie'].includes(override) ? override : byPoints, byPoints };
+  const pts = { a: 0, b: 0 };
+  for (const r of rounds) if (r.winner && r.winner !== 'tie' && KEYS.includes(r.winner)) pts[r.winner] = (pts[r.winner] || 0) + 1;
+  const top = Math.max(...Object.values(pts)), lead = Object.keys(pts).filter(k => pts[k] === top);
+  const byPoints = lead.length === 1 ? lead[0] : 'tie';
+  return { ...pts, winner: override === 'tie' || KEYS.includes(override) ? override : byPoints, byPoints };
+}
+
+/** (1.24) The points through the video for any number: [{ t, pts: { a, b, c… } }], t in seconds from `from`. */
+export function scoreStepsN(rounds, from, keys) {
+  const pts = Object.fromEntries(keys.map(k => [k, 0])), steps = [{ t: 0, pts: { ...pts } }];
+  for (const r of rounds) {
+    if (!keys.includes(r.winner)) continue;
+    pts[r.winner]++;
+    steps.push({ t: Math.max(0, r.t1 - VS.settle - from), pts: { ...pts } });
+  }
+  return steps;
 }
 
 /** (1.21) Which side shows on the left and which on the right: [L, R] ('a' is the first window recorded). */
@@ -126,21 +147,25 @@ const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
  * key its slot ('img1' | 'img2'). Its fit and size go with it. Changes doc; returns how many graphics took it.
  */
 export function spreadPicture(doc, src, key) {
-  const e = src?.element, names = e && SIDE_NAMES[e.kind];
-  if (!names || !names[key]) return 0;
-  const who = norm(e[names[key]]), pic = { img: e[key] || '', fit: e[key + 'Fit'] || '', zoom: e[key + 'Zoom'] || 0 };
+  // (1.24) a graphic's picture slots and whose each is: the 1v1 ones by their name fields; three or more by players
+  const slotsOf = e => (Array.isArray(e?.players) && /^vs(IntroN|ScoreN)$/.test(e.kind)
+    ? Object.fromEntries(e.players.map((p, i) => ['img' + (i + 1), p.name]))
+    : SIDE_NAMES[e?.kind] ? Object.fromEntries(Object.entries(SIDE_NAMES[e.kind]).map(([k, f]) => [k, e[f]])) : null);
+  const e = src?.element, names = slotsOf(e);
+  if (!names || !(key in names)) return 0;
+  const who = norm(names[key]), pic = { img: e[key] || '', fit: e[key + 'Fit'] || '', zoom: e[key + 'Zoom'] || 0 };
   const put = (c, k) => { c.element = { ...c.element, [k]: pic.img, [k + 'Fit']: pic.fit, [k + 'Zoom']: pic.zoom || 1 }; };
   let n = 0;
   for (const c of doc.clips) {
-    if (c === src || c.type !== 'element' || !SIDE_NAMES[c.element?.kind]) continue;
-    const sn = SIDE_NAMES[c.element.kind];
+    if (c === src || c.type !== 'element') continue;
+    const sn = slotsOf(c.element); if (!sn) continue;
     if (c.element.kind === 'cmpWinner' && /tie|draw/i.test(String(c.element.text || ''))) continue;
-    let k = Object.keys(sn).find(x => who && norm(c.element[sn[x]]) === who);
-    if (!k && Object.keys(sn).length === 2 && !c.element[key]) k = key; // no name matches: the same side, where it's still empty
+    let k = Object.keys(sn).find(x => who && norm(sn[x]) === who);
+    if (!k && Object.keys(sn).length === 2 && !Array.isArray(c.element.players) && !c.element[key]) k = key; // no name matches: the same side, where it's still empty
     if (k) { put(c, k); n++; }
   }
   for (const v of [...(doc.versusList || []), ...(doc.versus ? [doc.versus] : [])]) {
-    const side = ['a', 'b'].find(s => who && norm(v[s]?.name) === who);
+    const side = KEYS.find(s => who && norm(v[s]?.name) === who);
     if (side) v[side] = { ...v[side], pic };
   }
   return n;
@@ -216,7 +241,7 @@ export function spotSides(sides, { swap = false, fixes = [], from = 0, to = Infi
     const after = at(b);
     pts = [...pts.filter(([t]) => t < a - 1e-9 || t > b + 1e-9), [a, f.side || ''], [b, after]].sort((x, y) => x[0] - y[0]);
   }
-  const out = [];
-  for (const [t, s] of pts) { if (out.length && out[out.length - 1][1] === s) continue; if (out.length && Math.abs(out[out.length - 1][0] - t) < 1e-6) { out[out.length - 1][1] = s; continue; } out.push([t, s]); }
+  const out = [], end = to - from;
+  for (const [t, s] of pts) { if (t >= end - 1e-6 && out.length) continue; if (out.length && out[out.length - 1][1] === s) continue; if (out.length && Math.abs(out[out.length - 1][0] - t) < 1e-6) { out[out.length - 1][1] = s; continue; } out.push([t, s]); }
   return out;
 }

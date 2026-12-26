@@ -44,6 +44,28 @@ export const INSERTS = [
   { id: 'hot', label: 'Hot take', styles: ['reaction', 'review'], kind: 'hotTake', dur: 4, at: { x: 0.5, y: 0.2, scale: 0.8 } },
   { id: 'pause', label: 'Pause & point', styles: ['reaction', 'tutorial'], run: pausePoint },
   { id: 'hype', label: 'Hype meter', styles: ['reaction'], run: app => toggleDoc(app, 'storyHype', 'Hype meter', 'a meter on the side climbs with every moment you mark') },
+  // (1.24) versus: telling it honestly
+  { id: 'vx-stopwatch', label: 'Stopwatch (cold open, big)', styles: ['versus'], kind: 'vxStopwatch', dur: 6, at: { x: 0.5, y: 0.5, scale: 1.2 }, vs: true },
+  { id: 'vx-stopwatch-corner', label: 'Stopwatch in the corner (timed round)', styles: ['versus'], kind: 'vxStopwatch', dur: 30, at: { x: 0.92, y: 0.86, scale: 0.36 }, vs: true, quick: true },
+  { id: 'vx-age', label: 'Age bar (how long each has been around)', styles: ['versus'], kind: 'vxAge', dur: 6, at: { x: 0.5, y: 0.5, scale: 1.15 }, vs: true, flip: true },
+  { id: 'vx-stamp', label: 'Stamp (NO SPIN…)', styles: ['versus'], kind: 'vxStamp', dur: 2.5, at: { x: 0.5, y: 0.5, scale: 0.9 }, vs: true },
+  { id: 'vx-madeby', label: '"Made by me" tag', styles: ['versus'], kind: 'vxMadeBy', dur: 5, at: { x: 0.3, y: 0.86, scale: 1 }, vs: true, remember: true },
+  { id: 'vx-rules', label: 'The rules (checklist)', styles: ['versus'], kind: 'vxRules', dur: 6, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-seed', label: 'Same-seed badge', styles: ['versus'], kind: 'vxSeed', dur: 5, at: { x: 0.5, y: 0.9, scale: 0.85 }, vs: true, remember: true },
+  { id: 'vx-category', label: 'Category card (FIRST PICTURE…)', styles: ['versus'], kind: 'vxCategory', dur: 3.5, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-category-2', label: 'Category card (AFTER THE FIRST PICTURE)', styles: ['versus'], kind: 'vxCategory', dur: 3.5, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true, el: { sub: 'PART 2', text: 'AFTER THE FIRST PICTURE', list: 'Edit with words · Chain · Paint · Wrap onto shape · Relight · Remove · 11 upscalers · Adjust' } },
+  { id: 'vx-race', label: 'Speed race', styles: ['versus'], kind: 'vxRace', dur: 6, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-fan', label: 'Fan-out (11 upscalers…)', styles: ['versus'], kind: 'vxFan', dur: 5, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-memory', label: 'Memory meter (does the model fit?)', styles: ['versus'], kind: 'vxMemory', dur: 5, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-wipe', label: 'Before / after wipe', styles: ['versus'], kind: 'beforeAfter', dur: 6, at: { x: 0.5, y: 0.5, scale: 0.95 } },
+  { id: 'vx-loss', label: 'Round lost card', styles: ['versus'], kind: 'vxLoss', dur: 2.2, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true, loser: true },
+  { id: 'vx-rough', label: 'Rough edges (✗ list)', styles: ['versus'], kind: 'vxRough', dur: 7, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-privacy', label: 'Privacy row', styles: ['versus'], kind: 'vxPrivacy', dur: 5, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-weighted', label: 'Weighted scorecard (the lead flips)', styles: ['versus'], kind: 'vxWeighted', dur: 9, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true, rounds: true },
+  { id: 'vx-trophies', label: 'Two trophies', styles: ['versus'], kind: 'vxTrophies', dur: 6, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-pick', label: 'Who should pick which', styles: ['versus'], kind: 'vxPick', dur: 8, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-folder', label: 'Shared models folder', styles: ['versus'], kind: 'vxFolder', dur: 5, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
+  { id: 'vx-ask', label: 'Ask the viewers (comments)', styles: ['versus'], kind: 'vxAsk', dur: 6, at: { x: 0.5, y: 0.5, scale: 1 }, vs: true },
   // any style
   { id: 'voiceover', label: '🎙 Record a voice-over here (⇧⌘R)', styles: ANY, run: app => app.cmd('voice-over') },
   { id: 'sponsor', label: 'Sponsor spot', styles: ANY, kind: 'sponsorCard', dur: 6, at: { x: 0.5, y: 0.8, scale: 0.75 }, remember: true },
@@ -78,7 +100,7 @@ export async function runInsert(app, ins) {
   if (ins.run) return ins.run(app, t);
   const def = ELEMENTS[ins.kind]; if (!def) return;
   const kit = KITS[app.doc?.style] || null;
-  const base = { ...def.defaults, ...(kit ? { accent: kit.accent } : {}), ...(ins.el || {}), ...(ins.remember ? app.doc.lastInsert?.[ins.id] || {} : {}) };
+  const base = { ...def.defaults, ...(kit && !ins.vs ? { accent: kit.accent } : {}), ...(ins.vs ? fromVersus(app.doc, ins, t) : {}), ...(ins.el || {}), ...(ins.remember ? app.doc.lastInsert?.[ins.id] || {} : {}) };
   if (ins.quick) { place(app, ins, t, base); return; }
   // its words (and picture) asked first
   const fields = (def.fields || []);
@@ -99,6 +121,23 @@ export async function runInsert(app, ins) {
     } },
   ]);
   setTimeout(() => body.querySelector('input,textarea')?.select?.(), 50);
+}
+
+/**
+ * (1.24) A versus extra takes the versus video's two names, colours and pictures (from its scoreboard), so it matches.
+ * The age bar puts the older one on top (the right side, as most versus videos set the newcomer left). A loss card
+ * names whoever won the round under the playhead; the weighted scorecard starts from your rounds and who won them.
+ */
+function fromVersus(doc, ins, t) {
+  const v = (doc?.versusList || []).find(b => b.sections) || doc?.versusList?.[0] || doc?.versus; if (!v) return {};
+  const sb = doc.clips.find(c => c.versus === v.id && c.element?.kind === 'vsScore')?.element || {};
+  const A = { name: v.a?.name, col: v.a?.color, pic: sb.img1 }, B = { name: v.b?.name, col: v.b?.color, pic: sb.img2 };
+  const [L, R] = ins.flip ? [B, A] : [A, B];
+  const o = { a: L.name, b: R.name, colA: L.col, colB: R.col, ...(L.pic ? { img1: L.pic } : {}), ...(R.pic ? { img2: R.pic } : {}) };
+  for (const k of Object.keys(o)) if (o[k] == null) delete o[k];
+  if (ins.loser) { const r = (v.rounds || []).find(x => x.t0 != null && x.t0 <= t && t < x.t1) || null; const w = r?.winner === 'b' ? B : r?.winner === 'a' ? A : null; if (w) Object.assign(o, { text: w.name, accent: w.col }); }
+  if (ins.rounds && (v.rounds || []).some(r => r.winner)) o.text = v.rounds.filter(r => r.winner).map(r => `${r.name} | ${r.winner} | 1`).join('\n');
+  return o;
 }
 
 /** A graphic at t, on the topmost track free there (a new one on top if none). */

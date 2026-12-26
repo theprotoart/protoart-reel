@@ -489,3 +489,50 @@ test('The spotlight as you set it: swapped, lit by hand, or neither', async () =
   assert.deepEqual(spotSides(s, { fixes: [{ t0: 102, t1: 104, side: '' }], from: 100, to: 120 }), [[0, 'a'], [2, ''], [4, 'a'], [5, 'b'], [10, 'a']]);
   assert.deepEqual(spotSides(s, { fixes: [{ t0: 50, t1: 60, side: 'b' }], from: 100, to: 120 }), s);
 });
+
+test('A versus spotlight cut in two carries on where the light was', async () => {
+  const M = await import('../app/renderer/model.js');
+  const doc = M.newDoc ? M.newDoc() : { clips: [], tracks: [{ id: 't1' }], media: [] };
+  doc.clips.push({ id: 'sp', type: 'element', track: doc.tracks[0].id, start: 10, duration: 20, props: { x: 0.5, y: 0.5, scale: 1, opacity: 1, rotation: 0, crop: [0, 0, 0, 0] }, element: { kind: 'vsSpot', sides: [[0, 'a'], [6, 'b'], [12, 'a']] } });
+  M.split(doc, 18, ['sp']);
+  const right = doc.clips.find(c => c.id !== 'sp' && c.element?.kind === 'vsSpot');
+  assert.deepEqual(right.element.sides, [[0, 'b'], [4, 'a']]);
+});
+
+test('The versus extras: each draws through its whole length without an error (1.24)', async () => {
+  const { ELEMENTS, drawElement } = await import('../app/renderer/lib/elements.js');
+  const grad = { addColorStop() {} };
+  const ctx = new Proxy({ font: '40px sans-serif', measureText: s => ({ width: String(s).length * 20 }), createLinearGradient: () => grad, createRadialGradient: () => grad, setLineDash() {} },
+    { get: (o, k) => (k in o ? o[k] : () => {}), set: (o, k, v) => { o[k] = v; return true; } });
+  const kinds = Object.keys(ELEMENTS).filter(k => k.startsWith('vx'));
+  assert.ok(kinds.length >= 18);
+  for (const kind of kinds) for (const t of [0, 0.5, 1.5, 3, 5.9]) drawElement(ctx, { kind, ...ELEMENTS[kind].defaults }, { x: 0.5, y: 0.5, scale: 1 }, t, 6, 1920, 1080, () => null);
+});
+
+test('A versus piece that strays onto another track goes back to its own (1.24)', async () => {
+  const { homeVersusPieces } = await import('../app/renderer/model.js');
+  const doc = { tracks: [{ id: 'ts', versus: 'spot' }, { id: 'tc', versus: 'score' }, { id: 'v5' }], clips: [
+    { id: 'a', versus: 'x', type: 'element', track: 'ts', start: 0, duration: 5, element: { kind: 'vsSpot' } },
+    { id: 'b', versus: 'x', type: 'element', track: 'v5', start: 9, duration: 5, element: { kind: 'vsSpot' } },
+    { id: 'c', versus: 'x', type: 'element', track: 'v5', start: 0, duration: 5, element: { kind: 'vsScore' } },
+    { id: 'd', type: 'media', track: 'v5', start: 0, duration: 5 }] };
+  assert.equal(homeVersusPieces(doc), 2);
+  assert.deepEqual(doc.clips.map(c => c.track), ['ts', 'ts', 'tc', 'v5']);
+});
+
+test('One window recorded on its own: the pointer shows only while it is over that window (1.24)', () => {
+  const data = { points: [[0, 50, 50], [1000, 150, 50], [2000, 500, 50]], window: { frames: [[0, 0, 0, 200, 100]] } };
+  assert.ok(cursorAt(data, 0, 0.5));
+  assert.strictEqual(cursorAt(data, 0, 1.8), null);
+});
+
+test('Three or more contestants: points for each, the most wins, level at the top is a tie (1.24)', async () => {
+  const { tally, playersOf, scoreStepsN } = await import('../app/renderer/lib/versus.js');
+  const cfg = { a: { name: 'A' }, b: { name: 'B' }, c: { name: 'C' }, d: { name: 'D' } };
+  assert.deepEqual(playersOf(cfg), ['a', 'b', 'c', 'd']);
+  const r = [{ winner: 'c', t1: 10 }, { winner: 'c', t1: 20 }, { winner: 'd', t1: 30 }, { winner: 'tie', t1: 40 }];
+  assert.equal(tally(r).winner, 'c');
+  assert.equal(tally(r).c, 2);
+  assert.equal(tally([{ winner: 'c' }, { winner: 'd' }]).winner, 'tie');
+  assert.deepEqual(scoreStepsN(r, 0, ['a', 'b', 'c', 'd']).at(-1).pts, { a: 0, b: 0, c: 2, d: 1 });
+});

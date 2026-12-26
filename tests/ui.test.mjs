@@ -38,6 +38,35 @@ test('the editor opens a project with no errors', { skip }, async t => {
   assert.equal((await E.page.textContent('#doc-name')).trim(), 'UI test');
 });
 
+test('a name pasted from a web page or a chat stays plain amber words, on one line (1.24)', { skip }, async t => {
+  if (!E) return t.skip(why);
+  const P = E.page, n = P.locator('#doc-name'), was = await P.evaluate(() => window.app.doc.name);
+  await n.click(); await P.keyboard.press('ControlOrMeta+a');
+  await P.evaluate(() => { const dt = new DataTransfer(); dt.setData('text/html', '<span style="color:#111">Pasted name</span>'); dt.setData('text/plain', 'Pasted\nname');
+    document.querySelector('#doc-name').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); });
+  assert.equal(await n.evaluate(e => e.children.length), 0);
+  await P.keyboard.press('Enter');
+  assert.equal(await P.evaluate(() => window.app.doc.name), 'Pasted name');
+  await P.evaluate(w => { window.app.commit(d => { d.name = w; }); document.querySelector('#doc-name').textContent = w; }, was);
+});
+
+test('⌥-drag a clip: a copy stays where it was, and the clip goes where you drop it; ⌘Z takes the copy back (1.24)', { skip }, async t => {
+  if (!E) return t.skip(why);
+  const P = E.page;
+  const c0 = await P.evaluate(() => { const c = window.app.doc.clips[0]; return { id: c.id, start: c.start, n: window.app.doc.clips.length }; });
+  const box = await P.locator(`.clip[data-id="${c0.id}"]`).boundingBox();
+  await P.keyboard.down('Alt');
+  await P.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await P.mouse.down();
+  await P.mouse.move(box.x + box.width / 2 + 160, box.y + box.height / 2, { steps: 8 }); await P.mouse.up();
+  await P.keyboard.up('Alt');
+  const after = await P.evaluate(id => { const d = window.app.doc; return { n: d.clips.length, moved: d.clips.find(c => c.id === id).start, left: d.clips.filter(c => c.id !== id).map(c => c.start) }; }, c0.id);
+  assert.equal(after.n, c0.n + 1);
+  assert.ok(after.moved > c0.start + 0.5, 'the clip went where it was dropped');
+  assert.ok(after.left.some(st => Math.abs(st - c0.start) < 1e-6), 'a copy stayed where it was');
+  await P.evaluate(() => window.app.undo());
+  assert.equal(await P.evaluate(() => window.app.doc.clips.length), c0.n);
+});
+
 test('the search box finds commands by other apps’ words, and Return runs the first', { skip }, async t => {
   if (!E) return t.skip(why);
   await select('cimg');
@@ -510,7 +539,7 @@ test('A versus video from two separate recordings: side by side, built, and one 
     await P.click('#vs-build');
     await P.waitForFunction(() => window.app.doc.clips.some(c => c.element?.kind === 'vsScore'));
     const built = await P.evaluate(() => { const d = window.app.doc; return { sides: !!d.versus.sides, spot: d.clips.some(c => c.element?.kind === 'vsSpot'), score: d.clips.filter(c => c.element?.kind === 'vsScore').length }; });
-    assert.deepEqual(built, { sides: true, spot: false, score: 1 });
+    assert.deepEqual(built, { sides: true, spot: true, score: 1 }); // (1.23: a spotlight that's off until you light a window by hand: SPOTLIGHT)
     // (1.22) the whole project's versus look, from Project (nothing selected): Clean, then back to Arcade
     const looks = () => P.evaluate(() => [...new Set(window.app.doc.clips.filter(c => /^(cmpVs|vsRound|vsScore|cmpTable|cmpWinner)$/.test(c.element?.kind || '')).map(c => c.element.look || 'clean'))]);
     assert.deepEqual(await looks(), ['arcade'], 'arcade to start');

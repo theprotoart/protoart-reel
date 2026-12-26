@@ -5,6 +5,7 @@ import { hypeRow } from './hype.js';
 import { KITS } from './lib/stylekit.js';
 import { el, section, slider, selectRow, colorRow, checkRow, toast, promptText } from './ui.js';
 import { finishList } from './calm.js';
+import { spotRow } from './spotlight.js';
 import { newCalloutClip, DEFAULT_PROPS, CALLOUT_DEFAULTS, TEXT_DEFAULTS, CURSOR_DEFAULTS } from './model.js';
 import { retimeSection } from './retimeui.js';
 import { applyCut, OVERLAP_CUTS, clipEnd, mediaById, fmtTime, ANIMATABLE, propsAt, paramAt, setParam, putKey, removeKey, keysOf, hasKeys, anyKeys, clamp, KEY_EASES, LABELS, setSpeed, SPEED_MIN, SPEED_MAX } from './model.js';
@@ -369,6 +370,7 @@ export class Inspector {
         selectRow('Frame rate', doc.canvas.fps, [[24, '24 fps'], [25, '25 fps'], [30, '30 fps'], [50, '50 fps'], [60, '60 fps']], v => this.edit(() => { doc.canvas.fps = Number(v); })),
         colorRow('Background', doc.canvas.background, v => this.edit(() => { doc.canvas.background = v; })),
         document.body.classList.contains('calm') ? null : hypeRow(app), // (1.23) the whole video's energy (the new layout has it at the top of Next steps)
+        document.body.classList.contains('calm') ? null : spotRow(app), // (1.23) the spotlight: left, neither or right, here
         projStyleRow(app), // (1.23) the project's style (the arcade's pick): titles, text and graphics in its look
         // (1.22) the versus graphics' look, all at once (an old project too)
         (() => { if (!doc.clips.some(c => c.type === 'element' && /^(cmpVs|vsRound|vsScore|cmpTable|cmpWinner)$/.test(c.element?.kind || ''))) return null;
@@ -960,7 +962,7 @@ function elementPanel(insp, c) {
       el('label', { text: sl.label }),
       el('div', { class: 'slot-body' }, thumb, el('div', { class: 'btn-row' }, choose, clear,
         // (1.22) a versus graphic's picture: into every other versus graphic showing that side (dropping one does it too)
-        m && /^(cmpVs|vsScore|cmpWinner)$/.test(e.kind) ? el('button', { class: 'tool', text: 'USE EVERYWHERE', title: 'Put this picture in every versus graphic in the project that shows this side', onclick: () => insp.edit(d => spread(d, sl.key)) }) : null)),
+        m && /^(cmpVs|vsScore|cmpWinner|vsIntroN|vsScoreN)$/.test(e.kind) ? el('button', { class: 'tool', text: 'USE EVERYWHERE', title: 'Put this picture in every versus graphic in the project that shows this side', onclick: () => insp.edit(d => spread(d, sl.key)) }) : null)),
       fitRow, sizeRow,
       sl.cap ? txt(sl.cap, sl.capLabel || 'Caption') : null);
   };
@@ -974,7 +976,7 @@ function elementPanel(insp, c) {
     e.kind === 'cmpTable' ? tableEditor(insp, c) : null, // (a versus scoreboard's score comes from its rounds: set above)
     !def.fields && usesText ? txt('text', e.kind === 'counter' ? 'Count to' : 'Text') : null,
     !def.fields && usesSub ? txt('sub', def.slots ? 'Box text (no picture)' : 'Second line') : null,
-    ...(def.slots || []).map(slotRow),
+    ...(typeof def.slotsFor === 'function' ? def.slotsFor(e) : def.slots || []).map(slotRow), // (1.24: a slot for each in a versus of three or more)
     e.kind === 'htmlAnim' ? null : colorRow('Colour', d.color, v => insp.edit(() => { c.element = { ...c.element, color: v }; })),
     e.kind === 'htmlAnim' ? null : colorRow('Accent', d.accent, v => insp.edit(() => { c.element = { ...c.element, accent: v }; })),
     insp.sl('Length', () => c.duration, v => { c.duration = v; }, { min: 0.5, max: 20, step: 0.1, fmt: v => v.toFixed(1) + ' s' }));

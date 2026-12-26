@@ -278,7 +278,7 @@ export class Timeline {
       // (1.23) bleep or mute a word: the In–Out where it's on this clip, else about half a second where you clicked
       audioish && !c.versus && c.style !== 'censor' && c.style !== 'auto-bleep' ? ['📢 Bleep this word (In–Out, or here)', () => import('./bleep.js').then(b => b.censorHere(app, 'bleep', [c.id], t))] : null,
       audioish && !c.versus && c.style !== 'censor' && c.style !== 'auto-bleep' ? ['🔇 Mute this word (In–Out, or here)', () => import('./bleep.js').then(b => b.censorHere(app, 'mute', [c.id], t))] : null,
-      c.element?.kind === 'vsSpot' ? ['◐ Spotlight: light the other window here, swap, or off…', () => import('./versus.js').then(v => { app.player.seek(Math.max(c.start, Math.min(t, c.start + c.duration - 0.05))); v.spotlightMenu(app, e.clientX, e.clientY); })] : null,
+      c.element?.kind === 'vsSpot' ? ['◐ Spotlight: light the other window here, swap, or off…', () => import('./spotlight.js').then(v => { app.player.seek(Math.max(c.start, Math.min(t, c.start + c.duration - 0.05))); v.spotlightMenu(app, e.clientX, e.clientY); })] : null,
       c.style === 'censor' && c.censor ? ['Take this bleep out (the voice back)', () => import('./bleep.js').then(b => b.uncensor(app, c.censor))] : null,
       null,
       ['🎨 Clip colour…', () => colorMenu(app, e.clientX, e.clientY)],
@@ -2204,7 +2204,7 @@ export class Timeline {
     if (rollWith && rollWith.locked) return;
     if (rollWith) ids.push(rollWith.id);
     const orig = new Map(ids.map(id => { const x = doc.clips.find(k => k.id === id); return [id, { start: x.start, track: x.track, duration: x.duration, in: x.in, actions: structuredClone(x.actions || []), keys: x.keys ? structuredClone(x.keys) : undefined }]; }));
-    let moved = false;
+    let moved = false, copied = false;
     // trimming out past the next clip pushes the clips after along (pushAlong): where everything was, to start again from
     const startsAll = edge && !rollWith ? new Map(doc.clips.map(k => [k.id, k.start])) : null;
     const before = edge ? Object.fromEntries(ids.map(id => { const o = orig.get(id); return [id, { start: o.start, end: o.start + o.duration }]; })) : null;
@@ -2214,7 +2214,25 @@ export class Timeline {
       const dx = ev.clientX - startX;
       const rowDelta = this._rowAt(ev.clientY) - startRow;
       if (!moved && Math.abs(dx) < 3 && rowDelta === 0) return;
-      if (!moved) { moved = true; this.app.beginChange(); }
+      if (!moved) {
+        moved = true; this.app.beginChange();
+        // (1.24) ⌥-drag: a copy stays where the clips were, and you carry the clips (the copies) away, as in Finder and
+        // other editors. A copy of a versus piece is yours: it stays on its track and a rebuild keeps it.
+        if (!edge && e.altKey) {
+          const regroup = new Map();
+          for (const id of ids) {
+            const k = doc.clips.find(x => x.id === id); if (!k) continue;
+            const stay = structuredClone(k); stay.id = uid('c');
+            for (const a of stay.actions || []) a.id = uid('a');
+            if (k.group) { if (!regroup.has(k.group)) regroup.set(k.group, uid('g')); stay.group = regroup.get(k.group); }
+            const o = orig.get(id); Object.assign(stay, { start: o.start, track: o.track });
+            if (k.versus) { k.kept = true; delete stay.kept; } // the one you carry is yours; the one left is the versus video's
+            doc.clips.push(stay);
+          }
+          document.body.style.cursor = 'copy';
+          copied = true;
+        }
+      }
       if (rollWith) {
         for (const id of ids) { const k = doc.clips.find(x => x.id === id), o = orig.get(id); Object.assign(k, { start: o.start, duration: o.duration, in: o.in, actions: structuredClone(o.actions) }); if (o.keys) k.keys = structuredClone(o.keys); else delete k.keys; }
         const [left, right] = edge === 'end' ? [c, rollWith] : [rollWith, c];
@@ -2312,6 +2330,7 @@ export class Timeline {
         for (const t of tracks) n += crossfadeOverlaps(doc.clips.filter(x => x.track === t && x.type === 'media'));
         if (n) toast(`Crossfade added (${xf.toFixed(2)} s): the two clips blend, sound and picture. Drag them apart to remove it.`, 4000);
       }
+      if (moved && copied) toast(`${ids.length === 1 ? 'Copy' : `${ids.length} copies`} made (⌥-drag). ⌘Z takes ${ids.length === 1 ? 'it' : 'them'} back.`, 3000);
       if (moved && made.length) toast(`On ${made.length === 1 ? 'a new track' : 'new tracks'} above, so it plays on top.`, 3500);
       // (1.23) a versus piece trimmed: its length is kept, and after the intro everything follows (no gap, nothing run over)
       if (moved && edge && !rollWith && c.versus) {

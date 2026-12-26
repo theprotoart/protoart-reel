@@ -61,9 +61,11 @@ test('two windows: the pointer shows on one only, the one it’s over; where the
   assert.equal(pointerWindow(data, 4000, 800, 400), 'window2');
   assert.equal(cursorAt(data, 0, 4, 0, 'window'), null);
   assert.ok(cursorAt(data, 0, 4, 0, 'window2'));
-  // one window recorded (no window2): as before, whatever it's over
+  // one window recorded on its own (no window2): (1.24) only while it's over that window, so several windows recorded
+  // at the same time don't all show it
   const one = { points: data.points, window: data.window };
-  assert.ok(cursorAt(one, 0, 3, 0));
+  assert.ok(cursorAt(one, 0, 0, 0));
+  assert.equal(cursorAt(one, 0, 3, 0), null);
 });
 
 test('fixing a result: the overall winner can be picked whatever the score; sides swap; the results read back', () => {

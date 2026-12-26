@@ -61,6 +61,10 @@ export function cursorAt(data, offset, t, smooth = 0, which = '') {
   x /= n; y /= n;
   // two windows: the pointer shows only on the one it's over (and in front, where they overlap)
   if (!data.display && data.window2 && pointerWindow(data, ms, x, y) !== win) return null;
+  // (1.24) one window recorded on its own: the pointer shows only while it's over that window. Several windows
+  // recorded at the same time (a versus of three or more, or two recorded apart) each have the pointer's whole path,
+  // so without this it showed in every one of them at once, outside the window it was really in.
+  if (!data.display && !data.window2 && (x < b.x - 2 || y < b.y - 2 || x > b.x + b.width + 2 || y > b.y + b.height + 2)) return null;
   // the most recent click within 0.6 s: { age (s), button, down }
   let click = null;
   const cl = data.clicks;
@@ -118,7 +122,7 @@ export function autoZoom(data, offset, clip, { zoom = 1.8, minHold = 1.2, transi
   let holdStart = null, anchor = null, zoomed = false, lastEnd = -Infinity;
   for (let lt = 0; lt <= dur; lt += step) {
     let p = cursorAt(data, offset, (clip.in || 0) + lt * speed, 0.3);
-    if (!p) continue;
+    if (!p) p = { x: -9, y: -9 }; // (1.24: off its window, the pointer isn't there: nothing to hold on)
     // off the recorded picture (another screen, or outside the recorded window): nothing to zoom to here
     if (p.x < -0.02 || p.x > 1.02 || p.y < -0.02 || p.y > 1.02) p = { x: -9, y: -9 };
     const near = anchor && Math.hypot(p.x - anchor.x, p.y - anchor.y) < 0.12;

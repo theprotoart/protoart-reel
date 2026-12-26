@@ -120,7 +120,7 @@ export function drawFrame(ctx, doc, t, sources, opts = {}) {
       else if (c.type === 'callout') drawCallout(dc, c, p, W, H, local);
       else if (c.type === 'shape') drawShape(dc, c, p, local, W, H, sx);
       else if (c.type === 'draw') drawAnnotation(dc, c, p, local, W, H, sx);
-      else if (c.type === 'element') drawElement(dc, c.element, p, local, c.duration, W, H, sources.image ? id => (id ? sources.image(id) : null) : null);
+      else if (c.type === 'element') drawElement(dc, c.element.kind === 'vsSpot' ? liveSpot(doc, c.element, t, W, H) : c.element, p, local, c.duration, W, H, sources.image ? id => (id ? sources.image(id) : null) : null);
     } catch (e) { if (opts.onError) opts.onError(c, e); }
     if (masked) dc.restore();
     if (shut) { dc.restore(); if (!coreFx) shutterBlades(dc, p.shutter, W, H); }
@@ -215,6 +215,47 @@ function drawCaption(ctx, cap, cs, W, H, sx) {
   ctx.fillStyle = cs.color || '#fff';
   lines.forEach((l, i) => ctx.fillText(l, W / 2, y + pad * 0.4 + lh * (i + 0.5)));
   ctx.restore();
+}
+
+/**
+ * (1.23) The versus spotlight round the two windows where they are now: moved, resized, cropped or zoomed since the
+ * spotlight was made, cut or moved along, it still frames them. (A spotlight made before this keeps its own boxes.)
+ */
+function liveSpot(doc, e, t, W, H) {
+  if (!Array.isArray(e.ra) && !Array.isArray(e.rb) && !e.mida && !e.midb && !e.rects) return e;
+  // (1.24) every picture on screen now (not sound, not a versus graphic, not on a hidden track), where it lands
+  const hidden = new Set(doc.tracks.filter(k => k.hidden).map(k => k.id));
+  const shown = [];
+  for (const k of doc.clips) {
+    if (k.type !== 'media' || k.versus || hidden.has(k.track) || k.audioOnly || !(k.start <= t + 1e-6 && t < k.start + k.duration)) continue;
+    const m = mediaById(doc, k.media); if (!m || m.kind === 'audio' || !(m.width > 0)) continue;
+    const local = t - k.start, p = propsAt(animated(k, local), local);
+    if ((p.opacity ?? 1) < 0.05) continue;
+    const rot = (((m.rotation || 0) % 360) + 360) % 360, swap = rot === 90 || rot === 270;
+    const r = mediaRect(doc, m, p, W, H, swap ? m.height || 1080 : m.width || 1920, swap ? m.width || 1920 : m.height || 1080);
+    const box = [(r.cx - r.w / 2) / W, (r.cy - r.h / 2) / H, r.w / W, r.h / H];
+    if (box[2] > 0.97 && box[3] > 0.97) continue; // a full-frame background isn't one of the two windows
+    shown.push({ media: k.media, box });
+  }
+  // each window: its own clip if it says which (a spotlight made by 1.23 on), else the picture nearest where it was
+  // (windows recorded on their own, or a spotlight made before): the frame goes round the window as it is now
+  const used = new Set();
+  const pick = (mid, was) => {
+    let best = mid ? shown.find(x => x.media === mid && !used.has(x)) : null;
+    if (!best && Array.isArray(was)) {
+      const cx = was[0] + was[2] / 2, cy = was[1] + was[3] / 2; let d0 = Infinity;
+      for (const x of shown) { if (used.has(x)) continue; const d = Math.hypot(x.box[0] + x.box[2] / 2 - cx, x.box[1] + x.box[3] / 2 - cy); if (d < d0) { d0 = d; best = x; } }
+      if (best && d0 > 0.35) best = null; // nothing near where that window was: keep the frame where it was
+    }
+    if (!best) return was;
+    used.add(best); return best.box;
+  };
+  if (e.rects && typeof e.rects === 'object') { // (1.24) three or more windows
+    const out = {}; for (const [k, r] of Object.entries(e.rects)) out[k] = pick(e.mids?.[k] || (k === 'a' ? e.mida : k === 'b' ? e.midb : null), r);
+    return { ...e, rects: out };
+  }
+  const ra = pick(e.mida, e.ra), rb = pick(e.midb, e.rb);
+  return { ...e, ra, rb };
 }
 
 /** Where a media clip lands on the canvas: { cx, cy, w, h, rot } in output pixels. */

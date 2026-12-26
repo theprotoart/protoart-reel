@@ -1,4 +1,5 @@
 import { EXTRA_ELEMENTS } from './extras.js';
+import { VS_EXTRAS } from './vsextras.js';
 // Animated graphic elements (Reel's own designs): lower thirds, call-out labels, bursts, rings, hand-drawn
 // circles and arrows, underlines, check / cross marks, sparkles, confetti, a subscribe button, counters, a
 // progress bar, speech bubbles and emoji pops. Each animates itself in and out; colours and text are
@@ -1757,7 +1758,9 @@ export const ELEMENTS = {
       const fade = easeInOut(clamp(t / 0.3, 0, 1)) * easeInOut(clamp((d - t) / 0.3, 0, 1));
       const lvl = (side, on) => { const now = on(cur, side) ? 1 : 0, was = on(prev, side) ? 1 : 0; return (was + (now - was) * k) * fade; };
       const box = r => [r[0] * W - W / 2, r[1] * H - H / 2, r[2] * W, r[3] * H];
-      for (const [side, r, col] of [['a', e.ra, e.colA], ['b', e.rb, e.colB]]) {
+      // (1.24) any number of windows: e.rects / e.cols ({ a: [x, y, w, h], c: … }), else the first two (ra, rb)
+      const wins = e.rects && typeof e.rects === 'object' ? Object.entries(e.rects).map(([k, r]) => [k, r, e.cols?.[k] || '#ffd60a']) : [['a', e.ra, e.colA], ['b', e.rb, e.colB]];
+      for (const [side, r, col] of wins) {
         if (!Array.isArray(r) || r.length !== 4) continue;
         const [x, y, w, h] = box(r);
         const dim = lvl(side, (c, s) => c && c !== s), lit = lvl(side, (c, s) => c === s);
@@ -2134,6 +2137,7 @@ export const ELEMENTS = {
     } },
 };
 Object.assign(ELEMENTS, EXTRA_ELEMENTS); // (1.23) the inserts' graphics (lib/extras.js)
+Object.assign(ELEMENTS, VS_EXTRAS); // (1.24) the versus extras (lib/vsextras.js)
 
 /** Draws an element clip into a W×H frame. p: position props (x, y, scale, rotation, opacity). */
 /** img(mediaId) → a loaded picture or null: for elements with picture slots (an end screen's boxes). */
@@ -2145,7 +2149,7 @@ const REAL_TIME = new Set(['sparkle', 'bubbles', 'vhs', 'scoreBug', 'replayBug',
 /** How much slower than made: 1 at 4 s or less, 2 at 8 s… (lower thirds slow more gently: they mostly sit and read). */
 export function elementPace(kind, d) {
   const def = ELEMENTS[kind];
-  if (!def || REAL_TIME.has(kind) || def.group === 'Backgrounds' || def.group === 'Audio visualizers') return 1;
+  if (!def || REAL_TIME.has(kind) || def.realTime || def.group === 'Backgrounds' || def.group === 'Audio visualizers') return 1;
   const s = clamp(d / ELEMENT_LENGTH, 1, 5);
   return def.group === 'Lower thirds' ? Math.sqrt(s) : s;
 }

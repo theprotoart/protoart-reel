@@ -434,6 +434,29 @@ export const trackLocked = (doc, trackId) => !!doc.tracks?.find(t => t.id === tr
  * Track lock: every clip on a locked track is locked (marked lockedByTrack, so unlocking the track gives back
  * exactly the clips it locked). Called after every edit.
  */
+/**
+ * (1.24) A versus video's pieces live on their own tracks, as a character's poses do: the spotlight on Versus ·
+ * spotlight, the scoreboard on Versus · score, and so on. Whatever the edit (a paste, a duplicate, a drag in an
+ * older version), a piece that ended up on another track goes home, at the same time. Returns how many moved.
+ */
+const VS_HOME = { vsSpot: 'spot', vsScore: 'score' };
+export function homeVersusPieces(doc) {
+  if (!doc?.clips?.some(c => c.versus)) return 0;
+  const vsTracks = doc.tracks.filter(t => t.versus);
+  if (!vsTracks.length) return 0;
+  const homeOf = new Map(); // a kind's home: where the rest of its kind are (or its usual track)
+  for (const c of doc.clips) { const t = c.versus && c.element ? vsTracks.find(k => k.id === c.track) : null; if (t && !homeOf.has(c.element.kind)) homeOf.set(c.element.kind, t.id); }
+  let n = 0;
+  for (const c of doc.clips) {
+    if (!c.versus || c.type !== 'element' || !c.element) continue;
+    const t = doc.tracks.find(k => k.id === c.track);
+    if (t?.versus) continue;
+    const home = homeOf.get(c.element.kind) || vsTracks.find(k => k.versus === VS_HOME[c.element.kind])?.id;
+    if (home) { c.track = home; n++; }
+  }
+  return n;
+}
+
 export function applyTrackLocks(doc) {
   if (!doc?.tracks) return;
   const locked = new Set(doc.tracks.filter(t => t.locked).map(t => t.id));
@@ -616,6 +639,11 @@ export function split(doc, t, ids) {
     right.actions = (c.actions || []).filter(a => a.t >= local).map(a => ({ ...a, t: a.t - local }));
     if (c.keys) { shiftKeys(right, local, null); shiftKeys(c, 0, local); }
     if (c.marks) { right.marks = c.marks.filter(m => m >= local).map(m => m - local); c.marks = c.marks.filter(m => m < local); }
+    // (1.23) a versus spotlight cut in two: the right half carries on where the light was, not from its start again
+    if (c.type === 'element' && c.element?.kind === 'vsSpot' && Array.isArray(c.element.sides)) {
+      const s = c.element.sides; let was = ''; for (const [st, sd] of s) if (st <= local + 1e-6) was = sd;
+      right.element.sides = [[0, was], ...s.filter(([st]) => st > local + 1e-6).map(([st, sd]) => [Number((st - local).toFixed(3)), sd])];
+    }
     c.actions = (c.actions || []).filter(a => a.t < local);
     c.duration = local;
     c.transOut = { type: 'none', dur: c.transOut?.dur || 0.5 };

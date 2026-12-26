@@ -428,3 +428,17 @@ body.recording #btn-record { animation: pulse 1.2s infinite; }
 .vs-prow-head { display: flex; align-items: center; gap: 6px; }
 .vs-prow-head label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .vs-prow-head .vs-del { flex: none; width: 22px; height: 20px; padding: 0; line-height: 18px; }
+/* (1.24) a round's spotlight, under its winner: one press */
+.vs-spotpick { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.vs-spotpick .vs-spotlbl { font-size: 12px; color: #c9c2b2; white-space: nowrap; min-width: 74px; }
+.vs-spotpick .seg { flex: 1; }
+.vs-spotpick .seg button { font-size: 11px; padding: 3px 6px; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* (1.24) who's in a versus video */
+.vs-players { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px; padding: 10px; border-radius: 8px; background: rgba(0,0,0,.22); }
+.vs-players-head { display: flex; align-items: baseline; gap: 10px; }
+.vs-players-head .note { font-size: 12px; }
+.vs-player { display: flex; align-items: center; gap: 8px; }
+.vs-player .vs-pic { width: 38px; height: 38px; flex: none; border-radius: 9px; border: 3px solid; background: #222 center/cover no-repeat; color: #fff; font: 800 17px var(--font); cursor: pointer; padding: 0; }
+.vs-player input[type=text] { flex: 1; min-width: 0; }
+.vs-player input[type=color] { width: 34px; height: 30px; padding: 0; border: 0; background: none; flex: none; }
+.vs-add-player { align-self: flex-start; }

@@ -264,3 +264,12 @@ body.calm.editing.has-music #toolstrip .remix-toggle::after { content: 'REMIX: O
 body.calm.editing.has-music #toolstrip .remix-toggle { display: inline-flex; align-items: center; }
 body.calm.editing.has-music #toolstrip .remix-toggle:has(input:checked)::after { content: 'REMIX: ON'; opacity: 1; color: #ffc24a; }
 #toolstrip .vs-spot-key { color: #ffe27a; }
+.spot-row .hype-head .engr { color: #ffe27a; }
+.spot-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.spot-key { height: 34px; border-radius: 6px; border: 1px solid #000; background: linear-gradient(#3a3b41, #26272c); color: #e9e1cf; font: 700 13px/1 var(--font); cursor: pointer; }
+.spot-key:hover { background: linear-gradient(#46474e, #2e2f35); }
+.spot-key.on { background: linear-gradient(#6aa8ff, #2a62d0); color: #fff; box-shadow: 0 0 10px rgba(80,140,255,.45); }
+.spot-key.on[data-spot="off"] { background: linear-gradient(#55575e, #3a3b41); color: #fff; box-shadow: none; }
+.spot-key:disabled { opacity: .45; cursor: default; }
+.spot-swap { align-self: flex-start; background: none; border: 0; padding: 2px 0; color: #a9a49a; font: 600 11.5px var(--font); cursor: pointer; }
+.spot-swap:hover { color: #ffe27a; }

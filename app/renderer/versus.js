@@ -3,7 +3,8 @@
 // results and the winner (your character only if you add it), and the sounds to go with them. Every piece is an
 // ordinary clip (tagged versus) on three tracks of its own (only versus pieces go on them, and they stay there);
 // changing a winner or a name builds them again, and Repair puts back any that went missing.
-import { el, toast, modal, popMenu } from './ui.js';
+import { el, toast, modal, promptText } from './ui.js';
+import { spotlightMenu, lightRound, roundSpotSide } from './spotlight.js';
 import { uid, newElementClip, addTrack } from './model.js';
 import { sfxMedia, placeSfx } from './fxlibrary.js';
 import { hypeRow } from './hype.js';
@@ -11,7 +12,7 @@ import { hypeOf, hypeLevel } from './lib/hype.js';
 import { openGap } from './model.js';
 import { KITS } from './lib/stylekit.js';
 import { versusPose } from './characters.js';
-import { VS, roundSpans, tally, scoreSteps, tableRows, pointerSides, spotSides, clipRect, versusLayout, sidesOf, refitRounds, winnersFromTable, lineUpRounds, highlightList } from './lib/versus.js';
+import { VS, roundSpans, tally, scoreSteps, scoreStepsN, playersOf, PALETTE, KEYS, tableRows, pointerSides, spotSides, clipRect, versusLayout, sidesOf, refitRounds, winnersFromTable, lineUpRounds, highlightList, spreadPicture } from './lib/versus.js';
 
 const TRACKS = { titles: 'Versus · titles', fx: 'Versus · effects', score: 'Versus · score', spot: 'Versus · spotlight' }; // (1.23: effects: the shatters, the K.O., the hits)
 // (1.22) heavy: bass-led hits and slams, a soft low swoosh (quiet), a little sparkle on the winner
@@ -28,6 +29,31 @@ function takeOf(doc, recId) {
   const role = r => clips.find(c => med.get(c.media).role === r);
   const a = role('screen'), b = role('screen2');
   return { clips, a, b, ma: a && med.get(a.media), mb: b && med.get(b.media), t0: Math.min(...clips.map(c => c.start)), t1: Math.max(...clips.map(c => c.start + c.duration)) };
+}
+
+/** (1.23) The two-window recordings a versus video's spotlight goes over: its own, or (rounds of their own) every one. */
+function spotRecs(doc, take) {
+  if (take.sides) return [];
+  if (!take.free) return take.ma?.recording ? [take.ma.recording] : [];
+  return [...new Set(doc.media.filter(m => m.role === 'screen2' && m.recording && doc.media.some(x => x.recording === m.recording && x.role === 'screen')).map(m => m.recording))];
+}
+/**
+ * (1.23) Each stretch where a recording's two windows are both on screen: a piece of the first window over a piece of
+ * the second ({ rid, a, b, ma, mb, t0, t1 }), in time order. Clips set to halves by hand: the one pair, lit by hand.
+ */
+function spotPairs(doc, take) {
+  if (take.sides) return take.a && take.b && take.ma && take.mb ? [{ rid: '', a: take.a, b: take.b, ma: take.ma, mb: take.mb, t0: take.t0, t1: take.t1, byHand: true }] : [];
+  const out = [];
+  for (const rid of spotRecs(doc, take)) {
+    const ma = doc.media.find(m => m.recording === rid && m.role === 'screen'), mb = doc.media.find(m => m.recording === rid && m.role === 'screen2');
+    if (!ma || !mb) continue;
+    const A = doc.clips.filter(c => c.media === ma.id && !c.versus), B = doc.clips.filter(c => c.media === mb.id && !c.versus);
+    for (const a of A) for (const b of B) {
+      const t0 = Math.max(a.start, b.start), t1 = Math.min(a.start + a.duration, b.start + b.duration);
+      if (t1 - t0 > 0.3) out.push({ rid, a, b, ma, mb, t0, t1 });
+    }
+  }
+  return out.sort((x, y) => x.t0 - y.t0);
 }
 
 /**
@@ -95,39 +121,6 @@ export function syncSections(app) {
  * the stretch the playhead is in, from where the light last moved to where it moves next. Swap the two everywhere,
  * or turn the spotlight off. Kept with the versus video, so a rebuild keeps your choices.
  */
-export function spotlightMenu(app, x, y) {
-  const d = app.doc; if (!d) return;
-  const t = app.player?.time ?? 0;
-  const spot = d.clips.find(c => c.versus && c.element?.kind === 'vsSpot' && c.start <= t && t < c.start + c.duration)
-    || d.clips.find(c => c.versus && c.element?.kind === 'vsSpot');
-  const v = (d.versusList || []).find(b => b.id === spot?.versus) || (d.versusList || []).find(b => b.sections) || null;
-  if (!v) { toast('No versus video here yet: ⚔ VS ROUND starts one.', 4000); return; }
-  const e = spot?.element || {};
-  const leftIs = Array.isArray(e.ra) && Array.isArray(e.rb) ? (e.ra[0] <= e.rb[0] ? 'a' : 'b') : 'a';
-  const rightIs = leftIs === 'a' ? 'b' : 'a';
-  // the stretch the playhead is in
-  let seg = null;
-  if (spot && spot.start <= t && t < spot.start + spot.duration) {
-    const sides = Array.isArray(e.sides) ? e.sides : [], lt = t - spot.start;
-    let i = -1; for (let k = 0; k < sides.length; k++) if (sides[k][0] <= lt + 1e-6) i = k;
-    const a = i >= 0 ? sides[i][0] : 0, b = i + 1 < sides.length ? sides[i + 1][0] : spot.duration;
-    seg = { t0: spot.start + a, t1: spot.start + b, now: i >= 0 ? sides[i][1] : '' };
-  }
-  const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-  const redo = (change, msg) => { const cfg = structuredClone(v); change(cfg); buildVersus(app, cfg, { quiet: true }).then(() => toast(msg, 3500)).catch(err => toast(`Couldn’t change the spotlight: ${err.message}`, 5000)); };
-  const here = (side, label) => seg ? [`${seg.now === side ? '✓ ' : ''}${label} here (${fmt(seg.t0)}–${fmt(seg.t1)})`, () => redo(c => { c.spotOff = false; (c.spotFixes ||= []).push({ t0: seg.t0, t1: seg.t1, side }); }, `${label} from ${fmt(seg.t0)} to ${fmt(seg.t1)}.`)] : null;
-  popMenu(x, y, [
-    here(leftIs, 'Light the LEFT window'),
-    here(rightIs, 'Light the RIGHT window'),
-    here('', 'Light neither'),
-    seg ? null : ['(Put the playhead in the video to change the light there)', () => {}],
-    null,
-    [`${v.spotSwap ? '✓ ' : ''}⇄ Swap the lit window everywhere`, () => redo(c => { c.spotSwap = !c.spotSwap; }, v.spotSwap ? 'Spotlight back the way the pointer went.' : 'Spotlight swapped: the other window is lit everywhere.')],
-    v.spotFixes?.length ? [`Undo my spotlight changes (${v.spotFixes.length})`, () => redo(c => { delete c.spotFixes; }, 'Spotlight back to following the pointer.')] : null,
-    [v.spotOff ? 'Turn the spotlight on' : 'Turn the spotlight off', () => redo(c => { c.spotOff = !c.spotOff; }, v.spotOff ? 'Spotlight on.' : 'Spotlight off.')],
-    spot ? ['Show the spotlight’s settings', () => { app.select([spot.id], null); app.player?.seek?.(Math.max(spot.start, Math.min(t, spot.start + spot.duration - 0.05))); }] : null,
-  ]);
-}
 
 /** (1.23) Every versus video built again from its ⚔ sections: graphics and their sounds put back in line with them. */
 export async function relineVersus(app, { quiet = false } = {}) {
@@ -347,6 +340,55 @@ export async function openVersus(app, opts = {}) {
 }
 
 /**
+ * (1.24) Who's in it: each one's picture, name and colour, and ＋ to add another (up to eight: then everyone competes
+ * each round, with points on one row). × takes one out (their rounds go back to not decided). A picture goes into
+ * every versus graphic that shows them.
+ */
+function contestantsBox(app, cfg, redo) {
+  const PL = playersOf(cfg);
+  const setPic = (k, id) => {
+    app.commit(d => {
+      const src = { element: { kind: 'vsIntroN', players: [{ name: cfg[k].name }], img1: id } };
+      spreadPicture(d, src, 'img1');
+      const v = (d.versusList || []).find(x => x.id === cfg.id); if (v?.[k]) v[k].pic = { img: id, fit: '', zoom: 1 };
+    });
+    cfg[k].pic = { img: id, fit: '', zoom: 1 };
+    redo(() => {}, `${cfg[k].name}’s picture is in every versus graphic.`);
+  };
+  const choose = async (k, ev) => {
+    const r = ev.currentTarget.getBoundingClientRect();
+    const { popMenu } = await import('./ui.js');
+    const pics = app.doc.media.filter(x => x.kind === 'image' && !x.hidden).reverse();
+    popMenu(r.left, r.bottom + 4, [
+      ...pics.slice(0, 30).map(x => [x.name, () => setPic(k, x.id)]),
+      pics.length ? null : ['(no pictures in this project yet)', null], null,
+      ['Add a picture from this Mac…', async () => {
+        const had = new Set(app.doc.media.map(x => x.id)); await app.cmd('import');
+        const nw = app.doc.media.find(x => !had.has(x.id) && x.kind === 'image');
+        if (nw) setPic(k, nw.id); else toast('Pick a picture (PNG, JPEG…) for them.', 4000);
+      }],
+      cfg[k].pic?.img ? ['No picture (their initial)', () => setPic(k, '')] : null,
+    ]);
+  };
+  const thumbOf = k => { const m = cfg[k].pic?.img && app.doc.media.find(x => x.id === cfg[k].pic.img); return m?.file ? `app://reel/m/${app.token}/${encodeURIComponent(m.file)}` : ''; };
+  return el('div', { class: 'vs-players' },
+    el('div', { class: 'vs-players-head' }, el('b', { text: 'Contestants' }), el('span', { class: 'note', text: PL.length > 2 ? `${PL.length}: everyone competes each round` : 'Two: head to head. ＋ for three or more' })),
+    ...PL.map((k, i) => el('div', { class: 'vs-player', 'data-k': k },
+      el('button', { type: 'button', class: 'vs-pic', title: `${cfg[k].name}’s picture (in the intro, scoreboard and winner screens)`, style: { borderColor: cfg[k].color || PALETTE[i], backgroundImage: thumbOf(k) ? `url("${thumbOf(k)}")` : '' }, text: thumbOf(k) ? '' : String(cfg[k].name || '?').charAt(0).toUpperCase(), onclick: ev => choose(k, ev) }),
+      el('input', { type: 'text', value: cfg[k].name || '', maxLength: 40, title: 'Their name', onchange: ev => { const v = ev.target.value.trim(); if (v && v !== cfg[k].name) redo(c => { c[k].name = v; }); } }),
+      el('input', { type: 'color', value: cfg[k].color || PALETTE[i], title: 'Their colour', onchange: ev => redo(c => { c[k].color = ev.target.value; }) }),
+      i >= 2 ? el('button', { type: 'button', class: 'mini vs-del', text: '×', title: `Take ${cfg[k].name} out (their rounds go back to not decided; ⌘Z puts them back)`,
+        onclick: () => redo(c => { delete c[k]; for (const r of c.rounds) if (r.winner === k) r.winner = null; if (c.winner === k) c.winner = 'auto'; }, `${cfg[k].name} taken out.`) }) : null)),
+    PL.length < KEYS.length ? el('button', { type: 'button', class: 'tool vs-add-player', text: '＋ ADD A CONTESTANT', onclick: async () => {
+      const name = await promptText('Add a contestant', 'Their name (an app, a model, a tool…). Everyone competes each round.', '', 'Add');
+      if (!name) return;
+      const k = KEYS.find((x, i) => i >= 2 && !cfg[x]?.name); if (!k) return;
+      const used = new Set(PL.map(x => cfg[x].color));
+      redo(c => { c[k] = { name, color: PALETTE.find(p => !used.has(p)) || PALETTE[KEYS.indexOf(k)] }; }, `${name} added: pick who won each round below.`);
+    } }) : null);
+}
+
+/**
  * (1.21) In the inspector, for any piece of a versus video: who won each round, the overall winner and which side is
  * which, changed right there (the scoreboard, results and winner follow at once), and Repair.
  */
@@ -361,14 +403,17 @@ export function versusPanel(app, clip) {
   const seg = (cur, opts, pick) => el('div', { class: 'seg' }, ...opts.map(([v, label]) => el('button', { type: 'button', class: (cur ?? null) === v ? 'on' : '', 'data-v': v ?? 'none', text: label, title: v === null ? 'Not decided yet: no point, no splash, not in the results' : '',
     style: cur === v && cfg[v] ? { background: cfg[v].color, color: '#fff' } : {}, onclick: () => (cur ?? null) !== v && pick(v) })));
   const short = s => (String(s || '').length > 14 ? String(s).slice(0, 13) + '…' : String(s || ''));
-  const sides = [[L, short(cfg[L].name) || 'Left'], [R, short(cfg[R].name) || 'Right']];
+  // (1.24) everyone in it: the first two (in their sides' order), then the others
+  const PL = playersOf(cfg), many = PL.length > 2;
+  const sides = many ? PL.map(k => [k, short(cfg[k].name) || k.toUpperCase()]) : [[L, short(cfg[L].name) || 'Left'], [R, short(cfg[R].name) || 'Right']];
   const s = tally(cfg.rounds, cfg.winner);
-  const many = versusTags(app.doc).length;
+  const nBuilds = versusTags(app.doc).length;
   return el('div', { class: 'vs-panel' },
-    many > 1 ? el('div', { class: 'vs-join' }, el('p', { class: 'note', text: `This project has ${many} separate versus videos, each with its own intro, energy bars and results. Join them so it’s one fight, start to finish.` }),
-      el('button', { class: 'tool', type: 'button', text: `JOIN ALL ${many} INTO ONE`, onclick: () => joinVersus(app) })) : null,
+    nBuilds > 1 ? el('div', { class: 'vs-join' }, el('p', { class: 'note', text: `This project has ${nBuilds} separate versus videos, each with its own intro, energy bars and results. Join them so it’s one fight, start to finish.` }),
+      el('button', { class: 'tool', type: 'button', text: `JOIN ALL ${nBuilds} INTO ONE`, onclick: () => joinVersus(app) })) : null,
     el('div', { class: 'vs-panel-head' }, el('b', { text: 'Versus video' }),
-      el('span', { class: 'vs-score-now', text: `${cfg[L].name} ${s[L]} – ${s[R]} ${cfg[R].name}` })),
+      el('span', { class: 'vs-score-now', text: many ? PL.map(k => `${cfg[k].name} ${s[k] || 0}`).join(' · ') : `${cfg[L].name} ${s[L]} – ${s[R]} ${cfg[R].name}` })),
+    contestantsBox(app, cfg, redo),
     // (1.22) the two fixes first, where they're seen: everything back in place, or all of it gone
     el('div', { class: 'btn-row vs-fix' },
       cfg.sections ? el('span', { class: 'note vs-sec-note', text: 'Each round is a ⚔ section on the ruler: drag it, drag its ends, double-click to rename, right-click for who won. The graphics follow.' }) : el('button', { class: 'tool hw amber', type: 'button', text: '⟲ LINE UP EVERYTHING', title: 'Everything back in place: each round where its clips are now (or where you dragged its ROUND splash), the splashes, energy bars and results with it, any missing piece put back', onclick: () => lineUp(app) }),
@@ -380,7 +425,14 @@ export function versusPanel(app, clip) {
     ...cfg.rounds.map((r, i) => el('div', { class: 'row vs-prow' },
       el('div', { class: 'vs-prow-head' }, el('label', { text: `${i + 1}. ${r.name}`, title: r.name }),
         el('button', { type: 'button', class: 'mini vs-del', text: '×', title: `Take round “${r.name}” out (its splashes go; ⌘Z puts it back)`, onclick: () => removeRound(app, cfg, i) })),
-      seg(r.winner, [...sides, ['tie', 'Tie'], [null, '—']], v => redo(c => { c.rounds[i].winner = v; })))), // (— : not decided yet)
+      seg(r.winner, [...sides, ['tie', 'Tie'], [null, '—']], v => redo(c => { c.rounds[i].winner = v; })), // (— : not decided yet)
+      // (1.24) and which window the spotlight lights all through it: one press, like the winner
+      r.t1 > r.t0 ? el('div', { class: 'vs-spotpick' }, el('span', { class: 'vs-spotlbl', text: '◐ Spotlight' }),
+        (() => { const now = roundSpotSide(app.doc, cfg.id, r.t0, r.t1);
+          return el('div', { class: 'seg' }, ...[...sides, ['', 'None']].map(([v, t]) => el('button', { type: 'button', 'data-spot': v || 'off', text: t,
+            class: now === v ? 'on' : '', style: now === v && v ? { background: cfg[v].color, color: '#fff' } : {},
+            title: v ? `The spotlight on ${cfg[v].name}'s window all through “${r.name}”` : `No spotlight in “${r.name}”`,
+            onclick: () => { lightRound(app, cfg.id, r.t0, r.t1, v, v ? cfg[v].name : ''); } }))); })()) : null)),
     el('div', { class: 'row vs-prow' }, el('label', { text: 'Overall winner' }),
       seg(cfg.winner || 'auto', [['auto', 'Score'], ...sides, ['tie', 'Tie']], v => redo(c => { c.winner = v; }))),
     hypeRow(app), // (1.23) Calm: the clean look, softer sounds; Lively and Hype: arcade, harder hits
@@ -478,9 +530,17 @@ async function buildVersusNow(app, cfg, opts = {}) {
   const recT = take.free && cfg.recId ? takeOf(app.doc, cfg.recId) : null;
   const pt = recT?.b ? recT : take;
   if (!pt.sides && pt.ma?.cursor) ptr = await app.api.readJson(token, pt.ma.cursor).catch(() => null);
+  // (1.23) the spotlight over every two-window recording in it (rounds recorded one by one each have their own)
+  const ptrs = new Map();
+  if (!take.sides) for (const rid of spotRecs(app.doc, take)) {
+    const m = app.doc.media.find(x => x.recording === rid && x.role === 'screen');
+    if (m?.cursor) ptrs.set(rid, rid === pt.ma?.recording && ptr ? ptr : await app.api.readJson(token, m.cursor).catch(() => null));
+  }
   if (app.token !== token) return;
   const [L, R] = sidesOf(cfg);
   const win = tally(cfg.rounds, cfg.winner).winner;
+  // (1.24) three or more: everyone competes each round, points on one row (no energy bars, K.O. or shatter)
+  const PL = playersOf(cfg), many = PL.length > 2;
   let endsAt = 0, keepId = null;
   const reacts = []; // (1.23) [side, time]: your character reacting to each round won
   app.commit(d => {
@@ -502,9 +562,13 @@ async function buildVersusNow(app, cfg, opts = {}) {
     }
     const old = d.clips.filter(c => c.versus === cfg.id);
     const props = new Map(old.filter(c => c.element && !/spotlight|character/.test(c.name || '')).map(c => [c.name, c.props]));
-    const oldIntro = old.find(c => c.element?.kind === 'cmpVs')?.element;
-    if (oldIntro) pSides.forEach((side, i) => { const k = 'img' + (i + 1); if (oldIntro[k] !== undefined && (oldIntro[k] || !cfg[side].pic?.img || !opts.fresh)) cfg[side].pic = { img: oldIntro[k] || '', fit: oldIntro[k + 'Fit'] || '', zoom: oldIntro[k + 'Zoom'] || 0 }; });
-    d.clips = d.clips.filter(c => c.versus !== cfg.id);
+    const oldIntro = old.find(c => c.element?.kind === 'cmpVs' || c.element?.kind === 'vsIntroN')?.element;
+    const picOrder = oldIntro?.kind === 'vsIntroN' ? playersOf(prev || cfg) : pSides;
+    if (oldIntro) picOrder.forEach((side, i) => { const k = 'img' + (i + 1); if (oldIntro[k] !== undefined && (oldIntro[k] || !cfg[side].pic?.img || !opts.fresh)) cfg[side].pic = { img: oldIntro[k] || '', fit: oldIntro[k + 'Fit'] || '', zoom: oldIntro[k + 'Zoom'] || 0 }; });
+    // (1.24) the spotlight as it was, in case it can't be made again here (its recordings aren't two windows the
+    // way a rebuild finds them): it is kept as it was rather than lost
+    const oldSpots = d.clips.filter(c => c.versus === cfg.id && !c.kept && c.element?.kind === 'vsSpot');
+    d.clips = d.clips.filter(c => c.versus !== cfg.id || c.kept); // (1.24) copies you made (⌥-drag) stay
     // room for the intro before the take, once: everything from the take on moves along
     if (!cfg.shifted) {
       const from = take.t0 - 1e-6, by = VS.intro;
@@ -566,7 +630,10 @@ async function buildVersusNow(app, cfg, opts = {}) {
     // (1.23) THE WEIGH-IN instead (when it's on and there's room before round 1: its face-off ends on the VS)
     const wFrom = Math.max(0, t0 - VS.weigh), wRoom = t0 - (d.clips.some(c => !c.versus && c.type === 'media' && !c.audioOnly && c.start < t0 - 0.01 && c.start + c.duration > wFrom + 0.01) ? t0 : wFrom);
     const weigh = cfg.weighIn === true && t0 - wFrom >= 4 && wRoom >= 4;
-    const intro = weigh
+    const players = PL.map((k, i) => ({ key: k, name: cfg[k].name, color: cfg[k].color || PALETTE[i], img: cfg[k].pic?.img || '' }));
+    const picsN = Object.fromEntries(PL.map((k, i) => ['img' + (i + 1), cfg[k].pic?.img || '']));
+    const intro = many ? put('titles', bare ? 0 : iFrom, bare ? t0 : Math.min(introLen, Math.max(1, t0)), 'vsIntroN', { players, text: cfg.tagline || '', ...picsN }, undefined, 'Versus · intro')
+      : weigh
       ? put('titles', wFrom, t0 - wFrom, 'vsWeighIn', { a: cfg[L].name, b: cfg[R].name, nickA: cfg[L].nick || (L === 'a' ? 'The Local Heavyweight' : 'The Challenger'), nickB: cfg[R].nick || (R === 'a' ? 'The Local Heavyweight' : 'The Challenger'), statsA: cfg[L].stats || '', statsB: cfg[R].stats || '', ...col, ...pic(L, 1), ...pic(R, 2) }, undefined, 'Versus · weigh-in')
       : put('titles', bare ? 0 : iFrom, bare ? t0 : Math.min(introLen, Math.max(1, t0)), 'cmpVs', { cap1: cfg[L].name, cap2: cfg[R].name, text: cfg.tagline || '', ...col, accent: cfg[R].color, ...pic(L, 1), ...pic(R, 2) }, undefined, 'Versus · intro');
     if (!arcade && !weigh) intro.transOut = { type: 'whip-left', dur: 0.35 };
@@ -574,7 +641,7 @@ async function buildVersusNow(app, cfg, opts = {}) {
     // each round's title, with a whoosh; (1.22) and as it ends, who won it (a splash, when the round is long enough)
     // (1.23) a streak: the same side winning round after round (2 IN A ROW, 3 IN A ROW…: on its ROUND WON splash)
     let streak = 0, prevW = null;
-    const combos = cfg.rounds.map(r => { if (r.winner === 'a' || r.winner === 'b') { streak = r.winner === prevW ? streak + 1 : 1; prevW = r.winner; return streak; } if (r.winner === 'tie') { streak = 0; prevW = null; } return 0; });
+    const combos = cfg.rounds.map(r => { if (PL.includes(r.winner)) { streak = r.winner === prevW ? streak + 1 : 1; prevW = r.winner; return streak; } if (r.winner === 'tie') { streak = 0; prevW = null; } return 0; });
     const crowd = cfg.crowd === true;
     // (1.23) the bigger hits, at Lively and Hype in the Arcade look (Calm: none): a round won shatters the loser's side
     // (the split-screen duel) or hits with a flash; the last one is a K.O.; the picture shakes, harder at Hype
@@ -584,11 +651,11 @@ async function buildVersusNow(app, cfg, opts = {}) {
       ? { a: clipRect(W, H, spR.ma.width || W, spR.ma.height || H, spR.a.props), b: clipRect(W, H, spR.mb.width || W, spR.mb.height || H, spR.b.props) }
       : { [L]: [0.02, 0.12, 0.46, 0.76], [R]: [0.52, 0.12, 0.46, 0.76] };
     const comic = cfg.comic ?? hl === 2, WORDS = ['POW!', 'BOOM!', 'BAM!', 'WHOA!', 'ZAP!', 'KAPOW!'];
-    const loser = win === 'a' ? 'b' : win === 'b' ? 'a' : null, busy = [];
+    const loser = many ? null : win === 'a' ? 'b' : win === 'b' ? 'a' : null, busy = [];
     let koAt = null;
     // (1.23) the glass shatter: only near the end (the last round won before the K.O.), unless "every round" is picked;
     // the other rounds won get a hit instead
-    const shatterOk = (r, i) => big && (r.winner === 'a' || r.winner === 'b') && cfg.duel !== false && cfg.roundSplash !== false && r.t1 - r.t0 >= VS.round + VS.roundWin + 1.9
+    const shatterOk = (r, i) => big && !many && (r.winner === 'a' || r.winner === 'b') && cfg.duel !== false && cfg.roundSplash !== false && r.t1 - r.t0 >= VS.round + VS.roundWin + 1.9
       && !(loser && i === cfg.rounds.length - 1 && cfg.ko !== false);
     let lastShatter = -1; cfg.rounds.forEach((r, i) => { if (shatterOk(r, i)) lastShatter = i; });
     cfg.rounds.forEach((r, i) => {
@@ -596,7 +663,7 @@ async function buildVersusNow(app, cfg, opts = {}) {
       const final = i === cfg.rounds.length - 1 && cfg.rounds.length > 2 && cfg.finalSplash !== false;
       put('titles', r.t0, Math.min(VS.round, Math.max(0.8, r.t1 - r.t0)), 'vsRound', { sub: final ? 'FINAL ROUND' : `ROUND ${i + 1}`, text: r.name, ...col }, undefined, `Versus · Round ${i + 1}`);
       sfx([{ id: 'punch', at: r.t0 + 0.2, vol: 0.8 }]); // (ROUND n lands)
-      if ((r.winner === 'a' || r.winner === 'b' || r.winner === 'tie') && cfg.roundSplash !== false && r.t1 - r.t0 >= VS.round + VS.roundWin + 0.4) {
+      if ((PL.includes(r.winner) || r.winner === 'tie') && cfg.roundSplash !== false && r.t1 - r.t0 >= VS.round + VS.roundWin + 0.4) {
         const w = r.winner, at = r.t1 - VS.roundWin;
         // (1.23) the last round of a fight someone won: K.O. on the loser instead of its ROUND WON
         if (big && loser && i === cfg.rounds.length - 1 && cfg.ko !== false) {
@@ -607,7 +674,7 @@ async function buildVersusNow(app, cfg, opts = {}) {
           if (cfg.character) reacts.push([win, at + 0.2]);
           return;
         }
-        if (big && w !== 'tie' && cfg.duel !== false && r.t1 - r.t0 >= VS.round + VS.roundWin + 1.9 && (cfg.shatterAll === true || i === lastShatter)) {
+        if (big && !many && w !== 'tie' && cfg.duel !== false && r.t1 - r.t0 >= VS.round + VS.roundWin + 1.9 && (cfg.shatterAll === true || i === lastShatter)) {
           put('fx', at - 1.6, 1.6, 'vsShatter', { lose: rects[w === 'a' ? 'b' : 'a'], win: rects[w], accent: cfg[w].color, shake: amp }, undefined, `Versus · Round ${i + 1} shatter`);
           sfx([{ id: 'punch', at: at - 1.6 + 0.02, vol: 0.9 }]);
           busy.push([at - 2, r.t1]);
@@ -619,6 +686,10 @@ async function buildVersusNow(app, cfg, opts = {}) {
     });
     // the scoreboard through the take (rounds of their own: one through each round); a ding as each point lands
     const board = (from, to, name) => {
+      if (many) { // (1.24) one row: everyone's points
+        put('score', from, to - from, 'vsScoreN', { players, steps: scoreStepsN(cfg.rounds, from, PL), ...picsN }, { x: 0.5, y: 0.085, scale: arcade ? 0.9 : 0.8 }, name);
+        return;
+      }
       let a0 = 0, b0 = 0; for (const r of cfg.rounds) if (r.t1 - VS.settle <= from + 1e-6) { if (r.winner === L) a0++; else if (r.winner === R) b0++; }
       const steps = [{ t: 0, a: a0, b: b0 }, ...scoreSteps(cfg.rounds, from).slice(1).filter(x => x.t > 1e-6 && x.t < to - from).map(x => ({ t: x.t, a: x[L], b: x[R] }))];
       // (1.23) the fight decided: as its last point lands, the loser's energy bar empties all the way (K.O.), however
@@ -643,12 +714,20 @@ async function buildVersusNow(app, cfg, opts = {}) {
       const sFrom = Math.max(rg.in || 0, Math.min(introEnd, t0 + Math.min(1, (t1 - t0) / 4)));
       board(sFrom, Math.max(t1, outT), 'Versus · scoreboard');
     }
-    sfx(cfg.rounds.filter(r => r.winner === 'a' || r.winner === 'b').map(r => ({ id: 'punch', at: r.t1 - VS.settle, vol: 0.85 }))); // (the energy bar takes the hit)
+    sfx(cfg.rounds.filter(r => PL.includes(r.winner)).map(r => ({ id: 'punch', at: r.t1 - VS.settle, vol: 0.85 }))); // (the energy bar takes the hit)
     // the spotlight: the window the pointer was over (its sides are the windows, whichever side each shows on)
     const sp = take.free ? (cfg.recId ? takeOf(d, cfg.recId) : null) : take;
-    const sides0 = ptr && sp?.b && sp.ma && !sp.sides ? pointerSides(ptr, sp.a, sp.ma.cursorOffset || 0, sp.t0, sp.t1) : [];
-    // (1.23) the spotlight as you set it (SPOTLIGHT on the tool bar): swapped, lit by hand here and there, or off
-    const sides = sp?.b && sp.ma && !cfg.spotOff ? spotSides(sides0.length ? sides0 : [[0, '']], { swap: !!cfg.spotSwap, fixes: cfg.spotFixes || [], from: sp.t0, to: sp.t1 }) : [];
+    // (1.23) one spotlight for each stretch where both windows are on screen: each piece of each two-window recording
+    // (cut or not) follows the pointer through its own piece; then the spotlight as you set it (SPOTLIGHT on the tool
+    // bar): swapped, lit by hand here and there, or off
+    const parts = [];
+    if (!cfg.spotOff) for (const pr of spotPairs(d, take)) {
+      const pp = ptrs.get(pr.rid);
+      const s0 = pp && !pr.byHand ? pointerSides(pp, pr.a, pr.ma.cursorOffset || 0, pr.t0, pr.t1) : [];
+      const sd = spotSides(s0.length ? s0 : [[0, '']], { swap: !!cfg.spotSwap, fixes: cfg.spotFixes || [], from: pr.t0, to: pr.t1 });
+      parts.push({ ...pr, sides: sd });
+    }
+    const sides = []; for (const pr of parts) for (const [st, sd] of pr.sides) sides.push([pr.t0 - (sp?.t0 ?? 0) + st, sd]);
     // (1.23) comic words on clicks (Hype, or COMIC WORDS on): one every few seconds at most, over the window clicked in
     if (big && comic && ptr?.clicks?.length && sp?.a && sp.ma) {
       const off = sp.ma.cursorOffset || 0, inn = sp.a.in || 0, spd = sp.a.speed || 1, tl = ms => sp.a.start + (ms / 1000 - off - inn) / spd;
@@ -662,13 +741,17 @@ async function buildVersusNow(app, cfg, opts = {}) {
         last = t; n++;
       }
     }
-    if (sides.length && sides.some(([, sd]) => sd)) put('spot', sp.t0, sp.t1 - sp.t0, 'vsSpot', { sides, ra: clipRect(W, H, sp.ma.width || W, sp.ma.height || H, sp.a.props), rb: clipRect(W, H, sp.mb.width || W, sp.mb.height || H, sp.b.props), colA: cfg.a.color, colB: cfg.b.color }, undefined, 'Versus · spotlight');
+    for (const pr of parts) put('spot', pr.t0, pr.t1 - pr.t0, 'vsSpot', { sides: pr.sides, ra: clipRect(W, H, pr.ma.width || W, pr.ma.height || H, pr.a.props), rb: clipRect(W, H, pr.mb.width || W, pr.mb.height || H, pr.b.props), mida: pr.ma.id, midb: pr.mb.id, colA: cfg.a.color, colB: cfg.b.color }, undefined, 'Versus · spotlight');
+    if (!parts.length && !cfg.spotOff && oldSpots.length) d.clips.push(...oldSpots); // (1.24) none made: the old ones stay
     // the results, then the winner
     const wcol = win === 'tie' ? '#ffd60a' : cfg[win].color;
     const st = tally(cfg.rounds), perfect = win !== 'tie' && st[win] === cfg.rounds.length && cfg.rounds.length > 1;
-    const decided = cfg.rounds.some(r => r.winner === 'a' || r.winner === 'b' || r.winner === 'tie');
-    const res = put('titles', t1, VS.table, 'cmpTable', { head: 'THE RESULTS', a: cfg[L].name, b: cfg[R].name, text: tableRows(cfg.rounds, !!cfg.swap), accent: wcol, ...col }, undefined, 'Versus · results');
-    const wc = put('titles', t1 + VS.table, VS.winner, 'cmpWinner', { text: win === 'tie' ? 'IT’S A TIE' : 'WINNER', sub: win === 'tie' ? `${cfg[L].name} = ${cfg[R].name}` : cfg[win].name, accent: wcol, perfect, ...look, ...(win !== 'tie' ? pic(win, 1) : {}) }, undefined, 'Versus · winner');
+    const decided = cfg.rounds.some(r => PL.includes(r.winner) || r.winner === 'tie');
+    const res = many
+      ? put('titles', t1, VS.table, 'vsResultsN', { head: 'THE RESULTS', players, rows: cfg.rounds.map((r, i) => ({ name: `R${i + 1} ${r.name}`, winner: r.winner || '' })), accent: wcol }, undefined, 'Versus · results')
+      : put('titles', t1, VS.table, 'cmpTable', { head: 'THE RESULTS', a: cfg[L].name, b: cfg[R].name, text: tableRows(cfg.rounds, !!cfg.swap), accent: wcol, ...col }, undefined, 'Versus · results');
+    const tied = () => { const s0 = tally(cfg.rounds), top = Math.max(...PL.map(k => s0[k] || 0)); return PL.filter(k => (s0[k] || 0) === top).map(k => cfg[k].name).join(' = '); };
+    const wc = put('titles', t1 + VS.table, VS.winner, 'cmpWinner', { text: win === 'tie' ? 'IT’S A TIE' : 'WINNER', sub: win === 'tie' ? (many ? tied() : `${cfg[L].name} = ${cfg[R].name}`) : cfg[win].name, accent: wcol, perfect, ...look, ...(win !== 'tie' ? pic(win, 1) : {}) }, undefined, 'Versus · winner');
     if (!arcade) { res.transIn = { type: 'slide-up', dur: 0.35 }; wc.transIn = { type: 'pop', dur: 0.3 }; }
     if (!decided) d.clips = d.clips.filter(c => c !== res && c !== wc); // (no round decided yet: no results)
     if (decided) sfx([{ id: 'swooshlow', at: t1 + 0.1, vol: 0.25 }, { id: 'slam', at: t1 + VS.table + 0.28, vol: 0.9 }, { id: 'sparkle', at: t1 + VS.table + 0.5, vol: 0.25 }, ...(crowd ? [{ id: 'crowd', at: t1 + VS.table + 0.35, vol: 0.7 }] : [])]);
@@ -698,7 +781,7 @@ async function buildVersusNow(app, cfg, opts = {}) {
   }, { fold: !!opts.fold }); // (1.23) built again because of an edit you just made: one ⌘Z undoes both
   // (1.21) your character, pointing at the winner (from the other side; a tie: looking at you): only when you added it
   // (the versus panel's “＋ Character” key), on the Character track, never on its own
-  if (cfg.character) {
+  if (cfg.character && !many) {
     let put = null;
     try { put = await versusPose(app, win === L ? 'left' : win === R ? 'right' : 'at-you', endsAt + 0.3, VS.winner - 0.3, cfg.id); } catch { /* none */ }
     // (1.23) and as each round is won, a quick turn to the winner (from the other side of the picture)
@@ -709,7 +792,35 @@ async function buildVersusNow(app, cfg, opts = {}) {
   app.seek?.(Math.max(0, (secOf(app.doc, cfg)?.t0 ?? VS.intro) - VS.intro));
   requestAnimationFrame(() => app.timeline?.fit?.());
   const s = tally(cfg.rounds, cfg.winner);
-  toast(`Versus video built: ${cfg.rounds.length} round${cfg.rounds.length === 1 ? '' : 's'}, ${s.winner === 'tie' ? 'a tie' : `${cfg[s.winner].name} wins ${s[s.winner]}–${s[s.winner === 'a' ? 'b' : 'a']}`}. Change a winner, swap sides or repair it on the right (click any versus piece to get back there).`, 9000);
+  toast(`Versus video built: ${cfg.rounds.length} round${cfg.rounds.length === 1 ? '' : 's'}, ${s.winner === 'tie' ? 'a tie' : many ? `${cfg[s.winner].name} wins with ${s[s.winner]} point${s[s.winner] === 1 ? '' : 's'}` : `${cfg[s.winner].name} wins ${s[s.winner]}–${s[s.winner === 'a' ? 'b' : 'a']}`}. Change a winner, swap sides or repair it on the right (click any versus piece to get back there).`, 9000);
+}
+
+/**
+ * (1.24) Three to eight windows in a grid under the scoreboard (3 across; 2×2; 3×2; 4×2), each fitted to its cell,
+ * all starting with the first, each on a video track of its own (its own sound moving with it).
+ */
+export function gridLayout(d, ids) {
+  const W = d.canvas.width, H = d.canvas.height, n = ids.length;
+  const cols = n <= 3 ? n : n === 4 ? 2 : Math.ceil(n / 2), rows = Math.ceil(n / cols);
+  const top = 0.17, gap = 0.012, cw = (1 - gap * (cols + 1)) / cols, ch = (1 - top - gap * (rows + 1)) / rows;
+  const clips = ids.map(id => d.clips.find(c => c.id === id)).filter(Boolean);
+  const t0 = Math.min(...clips.map(c => c.start));
+  const used = new Set();
+  clips.forEach((c, i) => {
+    const m = d.media.find(x => x.id === c.media), sw = m?.width || W, sh = m?.height || H;
+    const r = Math.floor(i / cols), col = i % cols, inRow = Math.min(cols, n - r * cols), pad = (cols - inRow) * (cw + gap) / 2;
+    const fit = Math.min(W / sw, H / sh), s = Math.min((cw * W) / sw, (ch * H) / sh);
+    const by = t0 - c.start, rec = m?.recording;
+    const kin = rec ? d.clips.filter(k => k !== c && d.media.find(x => x.id === k.media)?.recording === rec && Math.abs(k.start - c.start) < 0.05) : [];
+    c.start = t0; for (const k of kin) k.start += by;
+    c.props = { ...c.props, x: Number((gap + pad + col * (cw + gap) + cw / 2).toFixed(4)), y: Number((top + gap + r * (ch + gap) + ch / 2).toFixed(4)), scale: Number((s / fit).toFixed(4)) };
+    c.vsSide = 'G' + (i + 1);
+    // a video track of its own, where nothing else plays then
+    const free = t => !used.has(t.id) && !t.versus && !t.character && !d.clips.some(o => o !== c && !kin.includes(o) && o.track === t.id && o.start < c.start + c.duration - 1e-6 && c.start < o.start + o.duration - 1e-6);
+    let tr = d.tracks.find(t => t.id === c.track && free(t)) || d.tracks.find(free);
+    if (!tr) tr = addTrack(d, 0);
+    c.track = tr.id; used.add(tr.id);
+  });
 }
 
 /**
@@ -722,8 +833,17 @@ export function sidePanel(app, clips) {
   const doc = app.doc;
   const vid = c => c && c.type === 'media' && !c.audioOnly && doc.media.find(m => m.id === c.media)?.kind === 'video' && !doc.media.find(m => m.id === c.media)?.charPose;
   const cs = clips.filter(vid);
-  if (!cs.length || cs.length > 2 || cs.length !== clips.filter(c => !(c.type === 'media' && doc.media.find(m => m.id === c.media)?.kind === 'audio')).length) return null;
+  if (!cs.length || cs.length > 8 || cs.length !== clips.filter(c => !(c.type === 'media' && doc.media.find(m => m.id === c.media)?.kind === 'audio')).length) return null;
   const W = doc.canvas.width, H = doc.canvas.height;
+  // (1.24) three to eight recordings: in a grid under the scoreboard, all starting with the first, each on a track of its own
+  if (cs.length > 2) {
+    const order = [...cs].sort((p, q) => p.start - q.start || doc.tracks.findIndex(t => t.id === p.track) - doc.tracks.findIndex(t => t.id === q.track));
+    return el('div', { class: 'vs-panel vs-side' },
+      el('div', { class: 'vs-panel-head' }, el('b', { text: `${cs.length} recordings` })),
+      el('p', { class: 'note', text: `${cs.length} separate recordings, as the contestants of a versus video: in a grid, all at once (the order you picked them in, left to right, top to bottom).` }),
+      el('div', { class: 'btn-row' }, el('button', { class: 'tool', type: 'button', text: `PUT ${cs.length} IN A GRID`, onclick: () => { app.commit(d => gridLayout(d, order.map(c => c.id))); toast(`${cs.length} in a grid. Next: Make the versus video, and ＋ ADD A CONTESTANT for each.`, 7000); } }),
+        el('button', { class: 'tool', type: 'button', text: '＋ MAKE THIS A ROUND', onclick: () => addRound(app) })));
+  }
   const place = (d, c, side) => {
     const m = d.media.find(x => x.id === c.media);
     if (side) { c.vsSide = side; c.props = { ...c.props, ...versusLayout(W, H, m?.width || W, m?.height || H, side === 'L' ? 0 : 1) }; }

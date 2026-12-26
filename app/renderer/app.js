@@ -21,7 +21,7 @@ import {
   History, timeFormat, withGroups, normalize, uid, duration, split, remove, newMediaClip, newTextClip, newCalloutClip, newShapeClip,
   freeTrack, layerTrack, addTrack, clearTrackTransitions, clearTrackEffects, autoNameTracks, emptyTracks, deleteEmptyTracks, clipEnd, propsAt, ANIMATABLE, mediaById, fmtTime, parseTimecode, isFree, openTrack,
   setSpeed, SPEED_STEPS, SPEED_MIN, SPEED_MAX, putKey,
-  mergeOverlapTracks, removeRange, applyTrackLocks, findGaps, closeGaps, smoothCuts, raisePip, openGap,
+  mergeOverlapTracks, removeRange, applyTrackLocks, homeVersusPieces, findGaps, closeGaps, smoothCuts, raisePip, openGap,
 } from './model.js';
 import { Player } from './player.js';
 import { Timeline, LABEL_COLORS } from './timeline.js';
@@ -390,6 +390,7 @@ class App {
       $('#btn-frame-guide').classList.remove('hidden');
       $('#jump-box').classList.remove('hidden');
       $('#btn-save-project').classList.remove('hidden');
+      if (homeVersusPieces(this.doc)) this.setDirty(true); // (1.24) versus pieces that had strayed onto other tracks go home
       const name = $('#doc-name');
       name.textContent = this.doc.name;
       name.title = `${this.doc.name} — click to rename`;
@@ -437,7 +438,9 @@ class App {
         const oldSfx = (this.doc?.versusList || []).some(v => v.sections && !v.sfxLevel);
         // (1.23) a versus piece that ended up off its own track (dragged over another, before that was stopped)
         const stray = (this.doc?.clips || []).some(c => { if (!c.versus || c.type !== 'element') return false; const t = this.doc.tracks.find(k => k.id === c.track); return t && !t.versus && !t.character; });
-        if ((loose || manyShatters || noKO || lateKO || oldSfx || stray) && sections) v.relineVersus(this, { quiet: true }).then(n => { if (n) toast(oldSfx && !loose ? 'Versus video built again: the sound effects are just the slam now, and quieter (the Versus box sets how many, how loud, or your own).' : manyShatters && !loose ? 'Versus graphics built again: the glass shatter is now only near the end (the Versus box can put it back on every round).' : 'Versus graphics and sounds lined up with your ⚔ rounds again, and locked together so they stay in sync.', 6000); });
+        // (1.23) a spotlight made before it followed the windows (and each piece of the recordings) on its own
+        const oldSpot = (this.doc?.clips || []).some(c => c.versus && c.element?.kind === 'vsSpot' && !c.element.mida);
+        if ((loose || manyShatters || noKO || lateKO || oldSfx || stray || oldSpot) && sections) v.relineVersus(this, { quiet: true }).then(n => { if (n) toast(oldSfx && !loose ? 'Versus video built again: the sound effects are just the slam now, and quieter (the Versus box sets how many, how loud, or your own).' : manyShatters && !loose ? 'Versus graphics built again: the glass shatter is now only near the end (the Versus box can put it back on every round).' : 'Versus graphics and sounds lined up with your ⚔ rounds again, and locked together so they stay in sync.', 6000); });
         else if (loose) this.commit(d => { v.groupVersusSounds(d); });
         v.upgradeProject(this);
       }), 900);
@@ -590,6 +593,7 @@ class App {
     fn(this.doc);
     this._smooth();
     applyTrackLocks(this.doc); // clips on a locked track stay locked, whatever the edit
+    homeVersusPieces(this.doc); // (1.24) and a versus video's pieces stay on their own tracks
     this.changed({ quiet });
   }
   /** (1.12) The other selected pictures, titles and graphics that a change to clip c (moving, resizing, turning it
@@ -600,7 +604,7 @@ class App {
       .filter(o => o && o.props && !o.locked && o.type !== 'nest' && o.type !== 'draw' && !(o.type === 'media' && (o.audioOnly || mediaById(this.doc, o.media)?.kind === 'audio')));
   }
   beginChange() { this.history.push(this.doc); this._inChange = true; }
-  endChange(opts = {}) { this._inChange = false; this._smooth(); applyTrackLocks(this.doc); this.changed(opts); }
+  endChange(opts = {}) { this._inChange = false; this._smooth(); applyTrackLocks(this.doc); homeVersusPieces(this.doc); this.changed(opts); }
   /** Every cut gets its short crossfade or fade (Settings › Timeline › Smooth every cut). */
   _smooth() { const xf = Number(pref('smoothCuts') ?? 0.1); if (xf > 0 && this.doc) { try { smoothCuts(this.doc, xf); } catch (e) { console.warn('smooth cuts', e); } } }
   changed({ light = false, keepInspector = false, quiet = false, noTimeline = false } = {}) {
@@ -1616,7 +1620,7 @@ class App {
       case 'censor-mute': return import('./bleep.js').then(b => b.censorHere(this, 'mute'));
       // (1.23) screen reading (VisionPsy2, on this Mac): private details to blur; names from the screen; the description
       // (1.23) ◐ SPOTLIGHT: which window is lit, by hand
-      case 'spotlight': { const b = document.querySelector('#toolstrip .vs-spot-key'), r = b?.getBoundingClientRect(); return import('./versus.js').then(v => v.spotlightMenu(this, r ? r.left : 200, r ? r.bottom + 4 : 200)); }
+      case 'spotlight': { const b = document.querySelector('#toolstrip .vs-spot-key'), r = b?.getBoundingClientRect(); return import('./spotlight.js').then(v => v.spotlightMenu(this, r ? r.left : 200, r ? r.bottom + 4 : 200)); }
       case 'privacy-check': return import('./screenread.js').then(r => r.privacyCheck(this));
       case 'names-from-screen': return import('./screenread.js').then(r => r.namesFromScreen(this));
       case 'youtube-description': return import('./screenread.js').then(r => r.youtubeDescriptionDialog(this));
@@ -1756,6 +1760,7 @@ class App {
             if (c.group) { if (!regroup.has(c.group)) regroup.set(c.group, uid('g')); copy.group = regroup.get(c.group); }
             copy.start = clipEnd(c);
             copy.track = freeTrack(d, copy.start, copy.duration, c.track);
+            if (c.versus) { copy.track = c.track; copy.kept = true; } // (1.24) a versus piece's copy: yours, on its own track
             for (const a of copy.actions) a.id = uid('a');
             d.clips.push(copy); ids.push(copy.id);
           }
@@ -2593,8 +2598,23 @@ class App {
       if (e.key === 'Enter') { e.preventDefault(); name.blur(); }
       if (e.key === 'Escape') { e.preventDefault(); name.textContent = this.doc?.name || ''; name.blur(); }
     });
+    // (1.24) plain words only: a name pasted from a web page or a chat brought its own colour (dark on the dark
+    // display, unreadable until the project was opened again) and sometimes a line break
+    name.addEventListener('paste', e => {
+      e.preventDefault();
+      const text = (e.clipboardData?.getData('text/plain') || '').replace(/\s+/g, ' ').trim();
+      if (text) document.execCommand('insertText', false, text);
+    });
+    name.addEventListener('drop', e => e.preventDefault());
+    name.addEventListener('input', () => { // anything styled that got in anyway (autocorrect, a drag): back to plain text
+      if (!name.querySelector('*')) return;
+      const text = name.textContent; name.textContent = text;
+      const r = document.createRange(); r.selectNodeContents(name); r.collapse(false);
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    });
     name.addEventListener('blur', () => {
-      const v = name.textContent.trim().slice(0, 80);
+      const v = name.textContent.replace(/\s+/g, ' ').trim().slice(0, 80);
+      name.textContent = name.textContent; // drop any markup the edit left
       if (this.doc && v && v !== this.doc.name) this.commit(d => { d.name = v; });
       // left empty: the name it had comes back (a project always has one)
       if (this.doc && !v) name.textContent = this.doc.name;
